@@ -21,4 +21,7 @@ Tests: `test/setup/*.ps1` (setup and song list tools).
 
 Status: drums only for now; tested with Clone Hero v1.1.0.6161.
 
-BepInEx is © its authors, LGPL-2.1 (`vendor/BepInEx-LICENSE.txt`); release zips include it unmodified.
+## License
+
+MIT (see [LICENSE](LICENSE)). BepInEx is © its authors, LGPL-2.1 (`vendor/BepInEx-LICENSE.txt`); release zips
+include it unmodified.
