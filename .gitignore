@@ -1,0 +1,21 @@
+# Build output
+dist/
+bin/
+obj/
+__pycache__/
+*.pyc
+
+# Clone Hero itself (closed source: never commit the game or anything generated from its code)
+lab/CloneHero/
+lab/CloneHeroFresh/
+lab/tools/*.txt
+
+# BepInEx is downloaded into vendor/ (see tools/build_release.py); only its license is kept
+vendor/*.zip
+vendor/*.part
+
+# Personal test data: score files, local songs and seeds
+score data/
+test/local/
+test/**/seed/
+*.apsave

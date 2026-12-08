@@ -1,0 +1,12 @@
+name: Tiny
+game: Clone Hero
+Clone Hero:
+  starting_songs: 1
+  star_checks: []
+  full_combo_checks: false
+  setlist_pieces: 10
+  song_list:
+    - "A - One"
+    - "B - Two"
+    - "b - two"
+    - "C - Three"

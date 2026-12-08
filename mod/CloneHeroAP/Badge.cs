@@ -1,0 +1,123 @@
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace CloneHeroAP;
+
+public enum BadgeCorner { BottomLeft, BottomRight, TopLeft, TopRight, Hidden }
+
+/// <summary>
+/// A small permanent label in a corner of the screen: shows the mod is loaded, and whether the Archipelago client is
+/// connected (green dot) or not (gray dot).
+/// </summary>
+internal class Badge
+{
+    static readonly Color Connected = new(0.45f, 0.85f, 0.45f);
+    static readonly Color NotConnected = new(0.55f, 0.55f, 0.55f);
+
+    readonly BadgeCorner corner;
+    GameObject root;
+    RectTransform panelRect;
+    Image dot;
+    TextMeshProUGUI label;
+    string shown;
+
+    public Badge(BadgeCorner corner) => this.corner = corner;
+
+    /// <summary>Updates the badge from the client's status (null: the client isn't running).</summary>
+    public void Show(ClientStatus status)
+    {
+        if (corner == BadgeCorner.Hidden || (root == null && !Build()))
+            return;
+
+        string text;
+        bool connected = status is { Connected: true };
+
+        if (connected)
+        {
+            text = $"Archipelago  <color=#d0d0d0>{Safe(status.Slot)}</color>";
+            if (!string.IsNullOrEmpty(status.Detail))
+                text += $"  <color=#a0a0a0>{Safe(status.Detail)}</color>";
+        }
+        else
+        {
+            text = status == null ? "Archipelago  <color=#a0a0a0>client not running</color>"
+                                  : "Archipelago  <color=#a0a0a0>client not connected</color>";
+        }
+
+        if (text == shown) return;
+        shown = text;
+
+        dot.color = connected ? Connected : NotConnected;
+        label.text = text;
+        var size = label.GetPreferredValues(text);
+        panelRect.sizeDelta = new Vector2(size.x + 38, 30);
+    }
+
+    static string Safe(string text) => (text ?? "").Replace("<", "<​");
+
+    bool Build()
+    {
+        var font = Game.Font;
+        if (font == null) return false;
+
+        root = new GameObject("CloneHeroAP Badge");
+        UnityEngine.Object.DontDestroyOnLoad(root);
+        var canvas = root.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 31999;
+        var scaler = root.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+
+        var anchor = corner switch
+        {
+            BadgeCorner.BottomRight => new Vector2(1, 0),
+            BadgeCorner.TopLeft => new Vector2(0, 1),
+            BadgeCorner.TopRight => new Vector2(1, 1),
+            _ => new Vector2(0, 0),
+        };
+        // Bottom corners sit above the main menu's player panels ("Press Start"), which fill the bottom ~110px.
+        var margin = new Vector2(anchor.x == 0 ? 12 : -12, anchor.y == 0 ? 122 : -12);
+
+        var panel = new GameObject("Panel");
+        panel.transform.SetParent(root.transform, false);
+        panel.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.55f);
+        panelRect = panel.transform.Cast<RectTransform>();
+        panelRect.anchorMin = panelRect.anchorMax = panelRect.pivot = anchor;
+        panelRect.anchoredPosition = margin;
+
+        var dotObject = new GameObject("Dot");
+        dotObject.transform.SetParent(panel.transform, false);
+        dot = dotObject.AddComponent<Image>();
+        var dotRect = dotObject.transform.Cast<RectTransform>();
+        dotRect.anchorMin = dotRect.anchorMax = new Vector2(0, 0.5f);
+        dotRect.pivot = new Vector2(0, 0.5f);
+        dotRect.anchoredPosition = new Vector2(10, 0);
+        dotRect.sizeDelta = new Vector2(10, 10);
+
+        var textObject = new GameObject("Text");
+        textObject.transform.SetParent(panel.transform, false);
+        label = textObject.AddComponent<TextMeshProUGUI>();
+        label.font = font;
+        label.fontSize = 18;
+        label.color = Color.white;
+        label.alignment = TextAlignmentOptions.MidlineLeft;
+        label.richText = true;
+        label.enableWordWrapping = false;
+        var textRect = textObject.transform.Cast<RectTransform>();
+        textRect.anchorMin = Vector2.zero;
+        textRect.anchorMax = Vector2.one;
+        textRect.offsetMin = new Vector2(28, 0);
+        textRect.offsetMax = new Vector2(-8, 0);
+        return true;
+    }
+}
+
+/// <summary>client_status.json, written by the client every couple of seconds.</summary>
+internal class ClientStatus
+{
+    public bool Connected;
+    public string Slot;
+    public string Detail;
+}

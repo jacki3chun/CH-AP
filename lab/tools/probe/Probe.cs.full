@@ -1,0 +1,48 @@
+using System.Reflection;
+using BepInEx;
+using BepInEx.Unity.IL2CPP;
+using Il2CppInterop.Common.XrefScans;
+using Il2CppInterop.Runtime.XrefScans;
+
+// Logs, for each method of a few game classes (and their nested coroutine types), the string literals it uses and
+// the game methods it calls. Used to tell apart methods whose names are obfuscated.
+[BepInPlugin("ap.clonehero.probe", "Clone Hero AP Probe", "0.0.1")]
+public class Probe : BasePlugin
+{
+    public override void Load()
+    {
+        foreach (var t in new[] { typeof(SongScan), typeof(SongPathsManager), typeof(SongListAdder), typeof(EndOfSong), typeof(GeneralSettingsMenu), typeof(SettingsMenu) })
+            foreach (var nt in new[] { t }.Concat(t.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)))
+                DumpType(nt);
+        Log.LogInfo("PROBE DONE");
+    }
+
+    void DumpType(Type t)
+    {
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (var m in t.GetMethods(all))
+        {
+            if (m.Name.StartsWith("get_") || m.Name.StartsWith("set_")) continue;
+            var strings = new List<string>(); var calls = new List<string>();
+            try
+            {
+                foreach (var x in XrefScanner.XrefScan(m))
+                {
+                    // Strings (XrefType.Global) aren't read: they're only initialized once a method has run, and
+                    // reading them earlier crashes the game.
+                    if (x.Type == XrefType.Method)
+                    {
+                        var r = x.TryResolve();
+                        if (r != null && r.DeclaringType != null && !r.DeclaringType.FullName.StartsWith("Il2CppSystem") && !r.DeclaringType.FullName.StartsWith("UnityEngine") && !r.DeclaringType.FullName.StartsWith("System"))
+                            calls.Add($"{r.DeclaringType.Name}.{r.Name}");
+                    }
+                }
+            }
+            catch (Exception e) { strings.Add("<scan failed: " + e.GetType().Name + ">"); }
+            if (strings.Count == 0 && calls.Count == 0) continue;
+            Log.LogInfo($"{t.FullName}::{m.Name}");
+            if (strings.Count > 0) Log.LogInfo("    strings: " + string.Join(" | ", strings.Distinct().Take(12).Select(s => s.Replace("\n", "\n"))));
+            if (calls.Count > 0) Log.LogInfo("    calls: " + string.Join(", ", calls.Distinct().Take(20)));
+        }
+    }
+}

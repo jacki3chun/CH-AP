@@ -1,0 +1,52 @@
+name: Stars
+game: Clone Hero
+Clone Hero:
+  song_count: 0
+  instrument: drums
+  difficulty: hard
+  star_checks: ["4 Stars", "5 Stars", "6 Stars"]
+  accuracy_check: 90
+  full_combo_rewards: excluded
+  goal: stars
+  goal_stars: 6
+  goal_song_count: 0
+  song_list:
+    - "Anamanaguchi - Another Winter"
+    - "ASIAN KUNG-FU GENERATION - Blue Train"
+    - "Asian Kung-Fu Generation - Haruka Kanata"
+    - "Bill Muir - Otherworld"
+    - "Black Sabbath - Iron Man"
+    - "Daisuke Ishiwatari - Awe of She"
+    - "Daisuke Ishiwatari - Find Your One Way (featuring Naoki Hashimoto)"
+    - "Daisuke Ishiwatari - Holy Orders (Be Just or Be Dead)"
+    - "Daisuke Ishiwatari - Shinku no Boukansha (ft Kana Ueda)"
+    - "Daisuke Ishiwatari - Smell of the Game (featuring Naoki Hashimoto)"
+    - "Daisuke Ishiwatari - Suck a Sage"
+    - "Daisuke Ishiwatari - Sword of Doom II"
+    - "Daisuke Ishiwatari - The Roar of the Spark (featuring Naoki Hashimoto) (2x Bass Pedal)"
+    - "Daisuke Ishiwatari, Naoki Hashimoto - HEAVY DAY"
+    - "David Bowie - The Rise and Fall of Ziggy Stardust and the Spiders from Mars (Full Album)"
+    - "Dream Theater - Panic Attack"
+    - "Héroes del Silencio - Entre Dos Tierras"
+    - "Iron Maiden - Empire of the Clouds"
+    - "Led Zeppelin - Babe I'm Gonna Leave You"
+    - "Led Zeppelin - Black Dog"
+    - "Led Zeppelin - Dazed and Confused"
+    - "Led Zeppelin - Whole Lotta Love (Vault Edition)"
+    - "Luca Turilli's Rhapsody - Of Michael the Archangel and Lucifer's Fall"
+    - "Mago de Oz - Aquelarre"
+    - "Mago de Oz - Fiesta Pagana"
+    - "Mariya Takeuchi - Plastic Love"
+    - "Nightwish - Ghost Love Score"
+    - "Nobuo Uematsu - Battle Theme"
+    - "Nobuo Uematsu - Clash on the Big Bridge"
+    - "Pink Floyd - Atom Heart Mother Suite"
+    - "Rhapsody - Emerald Sword"
+    - "Rhapsody of Fire - Unholy Warcry"
+    - "Soda Stereo - Un Millon de Años luz"
+    - "Sound Horizon - Yoiyami no Uta"
+    - "Tenacious D - Beelzeboss (The Final Showdown)"
+    - "Toby \"Radiation\" Fox - Hopes and Dreams / SAVE the World"
+    - "Toby \"Radiation\" Fox - Ruins"
+    - "Vadrum - Hungarian Dance"
+    - "Vadrum - Les Toréadors"

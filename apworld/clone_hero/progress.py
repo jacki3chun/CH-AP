@@ -1,0 +1,187 @@
+"""Turns scoredata.bin into checks and goal progress. No networking here, so it can be tested on its own."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from . import ids
+from .scores import Score, SongScores
+
+# Instrument option value -> Clone Hero instrument numbers in scoredata.bin.
+# Provisional: a drums-only player's file has 9 (most), 8 and 6. The other instruments aren't known yet.
+INSTRUMENT_OPTION_NAMES = {0: "guitar", 1: "bass", 2: "rhythm", 3: "coop", 4: "keys", 5: "drums", 6: "guitarghl",
+                           7: "bassghl", 99: "any"}
+INSTRUMENT_IDS: dict[str, set[int]] = {
+    "drums": {6, 8, 9},
+}
+
+GOAL_SETLIST, GOAL_CLEARS, GOAL_STARS, GOAL_FULL_COMBOS = 0, 1, 2, 3
+EXISTING_IGNORE = 0
+
+
+@dataclass
+class SongResult:
+    """The best qualifying results on one song."""
+    cleared: bool = False
+    stars: int = 0
+    accuracy: int = 0
+    full_combo: bool = False
+
+
+@dataclass
+class Rules:
+    instrument: str = "any"
+    difficulty: int = 3
+    harder_counts: bool = True
+    minimum_speed: int = 100
+    ignore_existing: bool = True
+    songs_visible: bool = False
+    clear_min_accuracy: int = 0
+    accuracy_check: int = 0
+    checks: list[int] = field(default_factory=lambda: [ids.CHECK_CLEAR])
+    goal: int = GOAL_SETLIST
+    goal_stars: int = 5
+    goal_count: int = 1
+    pieces_required: int = 0
+
+    @classmethod
+    def from_slot_data(cls, data: dict) -> "Rules":
+        return cls(
+            instrument=INSTRUMENT_OPTION_NAMES.get(int(data.get("instrument", 99)), "any"),
+            difficulty=int(data.get("difficulty", 3)),
+            harder_counts=bool(data.get("harder_difficulties_count", True)),
+            minimum_speed=int(data.get("minimum_speed", 100)),
+            ignore_existing=int(data.get("existing_scores", EXISTING_IGNORE)) == EXISTING_IGNORE,
+            songs_visible=int(data.get("song_visibility", 0)) == 1,
+            clear_min_accuracy=int(data.get("clear_minimum_accuracy", 0)),
+            accuracy_check=int(data.get("accuracy_check", 0)),
+            checks=[int(c) for c in data.get("checks", [ids.CHECK_CLEAR])],
+            goal=int(data.get("goal", GOAL_SETLIST)),
+            goal_stars=int(data.get("goal_stars", 5)),
+            goal_count=int(data.get("goal_count", 1)),
+            pieces_required=int(data.get("setlist_pieces_required", 0)),
+        )
+
+    @property
+    def instrument_known(self) -> bool:
+        return self.instrument == "any" or self.instrument in INSTRUMENT_IDS
+
+    def qualifies(self, score: Score) -> bool:
+        if self.instrument != "any" and self.instrument in INSTRUMENT_IDS:
+            if score.instrument not in INSTRUMENT_IDS[self.instrument]:
+                return False
+
+        if score.difficulty != self.difficulty and not (self.harder_counts and score.difficulty > self.difficulty):
+            return False
+
+        return score.speed >= self.minimum_speed
+
+
+# Baseline: scores when the player first connected. {checksum: [play_count, [[instrument, difficulty, accuracy,
+# full_combo, speed, stars, modifiers, score], ...]]}, as saved in the server's data storage.
+Baseline = dict[str, list]
+
+
+def make_baseline(scores: dict[str, SongScores]) -> Baseline:
+    return {
+        checksum: [song.play_count, [score_row(s) for s in song.scores]]
+        for checksum, song in scores.items()
+    }
+
+
+def score_row(s: Score) -> list[int]:
+    return [s.instrument, s.difficulty, s.accuracy, int(s.full_combo), s.speed, s.stars, s.modifiers, s.score]
+
+
+def song_result(checksums: set[str], scores: dict[str, SongScores], baseline: Baseline | None, rules: Rules,
+                unlock_snapshot: Baseline | None = None) -> SongResult:
+    """Best qualifying results across a song's chart checksums.
+
+    baseline: scores when the player first connected to the seed. unlock_snapshot: scores when this song unlocked.
+    - A score already there when the song unlocked was made while it was locked (honor mode) or before the seed:
+      it only counts if it's from before the seed and existing_scores is count.
+    - A newer score counts, unless existing_scores is ignore and it's from before the seed.
+    - A score that doesn't count can still clear the song if it was played again since (play count went up), as
+      long as that score met the clear accuracy: the score file only keeps the best play, so a later play that
+      didn't beat it leaves no other trace.
+    """
+    result = SongResult()
+
+    for checksum in checksums:
+        song = scores.get(checksum)
+
+        if not song:
+            continue
+
+        initial = baseline.get(checksum) if baseline is not None else None
+        initial_rows = [list(r) for r in initial[1]] if initial else []
+        snap = unlock_snapshot.get(checksum) if unlock_snapshot is not None else None
+        snap_rows = [list(r) for r in snap[1]] if snap else []
+
+        if snap is not None:
+            played_since = (song.play_count - int(snap[0])) % 256 > 0
+        elif rules.ignore_existing and initial is not None:
+            played_since = (song.play_count - int(initial[0])) % 256 > 0
+        else:
+            played_since = True
+
+        for score in song.scores:
+            if not rules.qualifies(score):
+                continue
+
+            row = score_row(score)
+            pre_seed = initial is not None and row in initial_rows
+
+            if snap is not None and row in snap_rows:
+                counts = pre_seed and not rules.ignore_existing
+            else:
+                counts = not (rules.ignore_existing and pre_seed)
+
+            good_enough = score.accuracy >= rules.clear_min_accuracy
+
+            if not counts:
+                result.cleared = result.cleared or (played_since and good_enough)
+                continue
+
+            result.cleared = result.cleared or good_enough
+            result.stars = max(result.stars, score.stars)
+            result.accuracy = max(result.accuracy, score.accuracy)
+            result.full_combo = result.full_combo or score.full_combo
+
+    return result
+
+
+def snapshot(checksums: set[str], scores: dict[str, SongScores]) -> Baseline:
+    """A song's scores right now, for unlock snapshots. Charts without a score are recorded as [0, []]."""
+    return {c: ([scores[c].play_count, [score_row(s) for s in scores[c].scores]] if c in scores else [0, []])
+            for c in checksums}
+
+
+def completed_checks(result: SongResult, rules: Rules) -> list[int]:
+    done = []
+
+    for check in rules.checks:
+        if check == ids.CHECK_CLEAR:
+            ok = result.cleared
+        elif check in ids.CHECK_STARS.values():
+            ok = result.stars >= check
+        elif check == ids.CHECK_ACCURACY:
+            ok = rules.accuracy_check > 0 and result.accuracy >= rules.accuracy_check
+        elif check == ids.CHECK_FULL_COMBO:
+            ok = result.full_combo
+        else:
+            ok = False
+
+        if ok:
+            done.append(check)
+
+    return done
+
+
+def meets_goal(result: SongResult, rules: Rules) -> bool:
+    if rules.goal == GOAL_STARS:
+        return result.stars >= rules.goal_stars
+
+    if rules.goal == GOAL_FULL_COMBOS:
+        return result.full_combo
+
+    return result.cleared
