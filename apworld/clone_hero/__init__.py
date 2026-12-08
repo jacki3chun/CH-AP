@@ -59,6 +59,8 @@ class CloneHeroWorld(World):
     location_name_to_id: ClassVar[dict[str, int]] = ids.LOCATION_TABLE
     item_name_groups: ClassVar[dict[str, set[str]]] = {
         "Songs": {ids.song_item(s) for s in range(1, ids.MAX_SONGS + 1)},
+        "Traps": set(ids.TRAPS),
+        "Gifts": set(ids.GIFTS),
     }
 
     @property
@@ -189,8 +191,12 @@ class CloneHeroWorld(World):
         library.locations.append(goal)
 
     def create_item(self, name: str) -> CloneHeroItem:
-        if name == ids.FILLER:
+        if name == ids.FILLER or name == ids.HEALTH_BOOST:
             classification = ItemClassification.filler
+        elif name in ids.TRAPS:
+            classification = ItemClassification.trap
+        elif name == ids.CLEAR_TOKEN:
+            classification = ItemClassification.useful
         elif name == ids.SETLIST_PIECE:
             classification = ItemClassification.progression_skip_balancing
         else:
@@ -209,8 +215,22 @@ class CloneHeroWorld(World):
         pool += [self.create_item(ids.SETLIST_PIECE) for _ in range(self.pieces_total)]
 
         locations = len(self.songs) * len(self.checks)
-        pool += [self.create_item(ids.FILLER) for _ in range(locations - len(pool))]
+        pool += [self.create_item(self._filler_or_extra()) for _ in range(locations - len(pool))]
         self.multiworld.itempool += pool
+
+    def _filler_or_extra(self) -> str:
+        """A filler slot: a trap, a gift or plain filler, by the trap and gift chances."""
+        traps = sorted(self.options.trap_types.value)
+        gifts = sorted(self.options.gift_types.value)
+        roll = self.random.random() * 100
+
+        if traps and roll < self.options.trap_chance.value:
+            return self.random.choice(traps)
+
+        if gifts and roll < self.options.trap_chance.value + self.options.gift_chance.value:
+            return self.random.choice(gifts)
+
+        return ids.FILLER
 
     def set_rules(self) -> None:
         self.multiworld.completion_condition[self.player] = lambda state: state.has(ids.VICTORY, self.player)
@@ -219,7 +239,7 @@ class CloneHeroWorld(World):
         options = self.options.as_dict(
             "instrument", "difficulty", "harder_difficulties_count", "minimum_speed", "existing_scores", "song_visibility",
             "clear_minimum_accuracy", "accuracy_check", "goal",
-            "goal_stars",
+            "goal_stars", "trap_duration", "death_link", "death_link_amnesty",
         )
         return {
             **options,

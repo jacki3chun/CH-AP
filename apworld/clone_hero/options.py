@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from Options import (
     Choice,
+    DeathLink,
     DefaultOnToggle,
     FreeText,
     OptionGroup,
@@ -12,7 +13,7 @@ from Options import (
     StartInventoryPool,
 )
 
-from .ids import MAX_SONGS
+from .ids import GIFTS, MAX_SONGS, TRAPS
 
 STAR_KEYS = [f"{n} Stars" if n > 1 else "1 Star" for n in range(1, 8)]
 
@@ -46,11 +47,20 @@ class StartingSongs(Range):
 
 
 class Instrument(Choice):
-    """The instrument scores must be on. Only drums for now: other instruments come once the client can tell them
-    apart in Clone Hero's score file. Every drums mode counts."""
+    """The instrument scores must be on. drums: every drums mode counts (4-lane, 5-lane and pro). The ghl ones are the
+    6-fret (Guitar Hero Live) parts. Pick songs that have a chart for it: 'Build Song List.bat' only lists those."""
 
     display_name = "Instrument"
+    option_guitar = 0
+    option_bass = 1
+    option_rhythm = 2
+    option_coop = 3
+    option_keys = 4
     option_drums = 5
+    option_guitarghl = 6
+    option_bassghl = 7
+    option_rhythmghl = 8
+    option_coopghl = 9
     default = 5
 
 
@@ -115,13 +125,14 @@ class StarChecks(OptionSet):
 
 
 class ClearMinimumAccuracy(Range):
-    """Lowest accuracy (percent of notes hit) that counts as clearing a song. Stops No Fail from clearing songs you
-    didn't play. 0: finishing the song is enough."""
+    """Lowest accuracy (percent of notes hit) for a song played with No Fail on to count as cleared; finishing under
+    it counts as a fail (for DeathLink too). With No Fail off, finishing the song is a clear. Telling the two apart needs
+    the mod: without it, every clear needs this accuracy. 0: finishing is always enough."""
 
     display_name = "Clear Minimum Accuracy"
     range_start = 0
     range_end = 100
-    default = 50
+    default = 85
 
 
 class AccuracyCheck(Range):
@@ -211,6 +222,74 @@ class GoalStars(Range):
     default = 5
 
 
+# ---- Traps, gifts and DeathLink ----
+
+class TrapChance(Range):
+    """Percent of the filler items that are traps (the rest stay filler or become gifts). Traps need the mod: they
+    hit during your current song, or the next one you start."""
+
+    display_name = "Trap Chance"
+    range_start = 0
+    range_end = 100
+    default = 20
+
+
+class TrapTypes(OptionSet):
+    """The traps that can show up.
+    Hyperspeed Trap: notes and the highway speed up for a while.
+    Mute Trap: the song fades out for a while.
+    Health Drain Trap: your rock meter drops (it can't fail you by itself).
+    Mirror Trap: the highway flips left to right (like lefty flip), but your drums stay the same.
+    Fart Drums Trap: every note you hit makes a silly noise.
+    Silly Song Trap: the song is swapped for a silly tune for a while."""
+
+    display_name = "Trap Types"
+    valid_keys = list(TRAPS)
+    default = set(TRAPS)
+
+
+class TrapDuration(Range):
+    """How long each trap lasts, in seconds (Health Drain is instant)."""
+
+    display_name = "Trap Duration"
+    range_start = 5
+    range_end = 60
+    default = 20
+
+
+class GiftChance(Range):
+    """Percent of the filler items that are gifts."""
+
+    display_name = "Gift Chance"
+    range_start = 0
+    range_end = 100
+    default = 15
+
+
+class GiftTypes(OptionSet):
+    """The gifts that can show up.
+    Health Boost: fills your rock meter (needs the mod).
+    Clear Token: in the client, /clear <song> sends the Clear check of an unlocked song without playing it."""
+
+    display_name = "Gift Types"
+    valid_keys = list(GIFTS)
+    default = set(GIFTS)
+
+
+class DeathLinkAmnesty(Range):
+    """(DeathLink) How many of your song fails are forgiven before one sends a death to everyone."""
+
+    display_name = "DeathLink Amnesty"
+    range_start = 0
+    range_end = 20
+    default = 0
+
+
+class CloneHeroDeathLink(DeathLink):
+    """When you fail a song, everyone else with DeathLink dies; when anyone else dies, the song you're playing restarts.
+    Needs the mod. Songs with No Fail on never fail."""
+
+
 @dataclass
 class CloneHeroOptions(PerGameCommonOptions):
     start_inventory_from_pool: StartInventoryPool
@@ -234,6 +313,13 @@ class CloneHeroOptions(PerGameCommonOptions):
     setlist_pieces_required: SetlistPiecesRequired
     goal_song_count: GoalSongCount
     goal_stars: GoalStars
+    trap_chance: TrapChance
+    trap_types: TrapTypes
+    trap_duration: TrapDuration
+    gift_chance: GiftChance
+    gift_types: GiftTypes
+    death_link: CloneHeroDeathLink
+    death_link_amnesty: DeathLinkAmnesty
 
 
 option_groups = [
@@ -241,4 +327,6 @@ option_groups = [
                           MinimumSpeed, ExistingScores, SongVisibility]),
     OptionGroup("Checks", [ClearMinimumAccuracy, StarChecks, AccuracyCheck, FullComboChecks, FullComboRewards]),
     OptionGroup("Goal", [Goal, GoalSong, SetlistPieces, SetlistPiecesRequired, GoalSongCount, GoalStars]),
+    OptionGroup("Traps, Gifts and DeathLink", [TrapChance, TrapTypes, TrapDuration, GiftChance, GiftTypes,
+                                               CloneHeroDeathLink, DeathLinkAmnesty]),
 ]

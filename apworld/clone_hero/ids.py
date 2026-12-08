@@ -21,6 +21,19 @@ SETLIST_PIECE = "Setlist Piece"
 FILLER = "Applause"
 VICTORY = "Victory"  # event
 
+# Traps and gifts: item name -> effect name the mod knows (gifts without one are handled by the client)
+TRAPS = {
+    "Hyperspeed Trap": "hyperspeed",
+    "Mute Trap": "mute",
+    "Health Drain Trap": "health_drain",
+    "Mirror Trap": "mirror",
+    "Fart Drums Trap": "fart_drums",
+    "Silly Song Trap": "silly_song",
+}
+HEALTH_BOOST = "Health Boost"
+CLEAR_TOKEN = "Clear Token"
+GIFTS = {HEALTH_BOOST: "health_boost", CLEAR_TOKEN: ""}
+
 
 def song_item(slot: int) -> str:
     return f"Song {slot}"
@@ -45,6 +58,9 @@ ALL_CHECKS = [CHECK_CLEAR, *CHECK_STARS.values(), CHECK_ACCURACY, CHECK_FULL_COM
 ITEM_TABLE: dict[str, int] = {song_item(s): BASE_ID + s for s in range(1, MAX_SONGS + 1)}
 ITEM_TABLE[SETLIST_PIECE] = BASE_ID + MAX_SONGS + 1
 ITEM_TABLE[FILLER] = BASE_ID + MAX_SONGS + 2
+# Room for more of each without renumbering: traps from +10, gifts from +40
+ITEM_TABLE.update({name: BASE_ID + MAX_SONGS + 10 + i for i, name in enumerate(TRAPS)})
+ITEM_TABLE.update({name: BASE_ID + MAX_SONGS + 40 + i for i, name in enumerate(GIFTS)})
 
 LOCATION_TABLE: dict[str, int] = {
     song_location(s, c): BASE_ID + s * CHECKS_PER_SONG + c for s in range(1, MAX_SONGS + 1) for c in ALL_CHECKS

@@ -10,6 +10,7 @@
     <Reference Include="$(GameDir)\BepInEx\core\Il2CppInterop.Common.dll" Private="false" />
     <Reference Include="$(GameDir)\BepInEx\core\0Harmony.dll" Private="false" />
     <Reference Include="$(GameDir)\BepInEx\interop\CloneHero.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\StrikeCore.dll" Private="false" />
     <Reference Include="$(GameDir)\BepInEx\interop\Il2Cppmscorlib.dll" Private="false" />
     <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.CoreModule.dll" Private="false" />
   </ItemGroup>

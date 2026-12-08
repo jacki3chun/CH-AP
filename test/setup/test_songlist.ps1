@@ -17,7 +17,7 @@ New-FakeSong "$here\songs\B" "[song]`nartist = Band`nname = No Drums`ndiff_drums
 New-FakeSong "$here\songs\C" "[Song]`nartist = <color=red>Tagged</color>`nname = Song`n"
 New-FakeSong "$here\songs\D\deeper" "[song]`nartist = band`nname = HIT`ndiff_drums = 5"   # duplicate title
 New-FakeSong "$here\songs\Quote - Fallback" "[song]`ndiff_drums = 2"                   # name from folder
-New-FakeSong "$root\Other\E" "[song]`nartist = Other`nname = Place`ndiff_drums = 6"
+New-FakeSong "$root\Other\E" "[song]`nartist = Other`nname = Place`ndiff_drums = 6`ndiff_guitar = 2`ndiff_bass = -1"
 
 $env:LOCALAPPDATA = "$root\Local"
 $env:CH_BAT = "$here\Build Song List.bat"
@@ -47,8 +47,12 @@ try {
     Check 'titles' ((($titles | Sort-Object) -join '|') -eq 'Band - Hit|Other - Place|Quote - Fallback|Tagged - Song')
     Check 'no drums chart left out' ($lib.Stats.NoChart -eq 1)
     Check 'duplicate left out' ($lib.Stats.Duplicates -eq 1)
-    Check 'drums level read' (($lib.Songs | Where-Object Title -eq 'Other - Place').Drums -eq 6)
-    Check 'unknown level is null' ($null -eq ($lib.Songs | Where-Object Title -eq 'Tagged - Song').Drums)
+    Check 'drums level read' (($lib.Songs | Where-Object Title -eq 'Other - Place').Level -eq 6)
+    Check 'unknown level is null' ($null -eq ($lib.Songs | Where-Object Title -eq 'Tagged - Song').Level)
+    $guitar = Read-Library @("$root\Other") 'guitar'
+    Check 'guitar: level from diff_guitar' (@($guitar.Songs).Count -eq 1 -and $guitar.Songs[0].Level -eq 2)
+    $bass = Read-Library @("$root\Other") 'bass'
+    Check 'bass: no chart left out' (@($bass.Songs).Count -eq 0 -and $bass.Stats.NoChart -eq 1)
 
     # YAML round trip, with awkward titles
     $songs = @('Band - Hit', 'AC/DC - "Quoted" \ Back', "Ünïcödé - It's: #1", 'Brackets - [Live] {2}')
@@ -65,7 +69,7 @@ try {
     Check 'yaml: kept other option' ($back.Options['minimum_speed'] -eq '90')
     Check 'yaml: defaults written' ($back.Options['goal_stars'] -eq '5' -and $back.Options['existing_scores'] -eq 'ignore')
     $text = [IO.File]::ReadAllText($OutFile)
-    Check 'yaml: has explanations' ($text -match '# Lowest accuracy')
+    Check 'yaml: has explanations' ($text -match '# With No Fail on: lowest accuracy')
     Check 'yaml: no BOM' ([IO.File]::ReadAllBytes($OutFile)[0] -ne 0xEF)
     Check 'yaml: default name Player.yaml' ((Split-Path $OutFile -Leaf) -eq 'Player.yaml')
     Check 'yaml: no folder paths in it' (-not $text.Contains($SongsDir) -and -not $text.Contains($env:USERNAME))

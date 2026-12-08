@@ -19,3 +19,7 @@ score data/
 test/local/
 test/**/seed/
 *.apsave
+
+# Personal sound files (custom trap sounds go in %LOCALAPPDATA%/CloneHeroAP/sounds, never in the repo)
+*.mp3
+lab/test_songs/

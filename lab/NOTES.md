@@ -29,3 +29,43 @@ Songs) and `GameData/` (scores), so it never touches the real install.
 ## Tools
 - `tools/dump`: dumps an interop assembly's types/fields/methods to text (Mono.Cecil).
 - `tools/probe`: the spike plugin (`dotnet build -c Release` deploys to the lab's BepInEx/plugins).
+
+## Gameplay hooks for traps / gifts / DeathLink (2026-12-07, probe in lab/tools/probe, v0.8)
+
+Hooking every method of the per-frame classes (HighwayScroll, BasePlayer, DrumsPlayer, ...) crashes the game at
+startup; GameManager / PauseMenu / EndOfSong / Countdown are safe to hook.
+
+- State: `GameManager.field_Private_Static_GameManager_0` (null outside gameplay); `songLoaded`, `isSongPlaying`,
+  `isPaused`, `isSongOver`, `songTime`, `songLength`, `playerObjects[]` (BasePlayer; drums = DrumsPlayer).
+- Window focus loss pauses the game (`OnApplicationFocus(false)` -> pause menu).
+- Fail: `isSongOver` becomes true while health is ~0 (`GameManager.Method_Public_Void_3` runs twice, Countdown
+  methods too); a fail shows the same end screen as a finished song.
+- Health (rock meter): `player.engine.field_Protected_Single_0` (0..~1, writable; it keeps working after a change).
+  `player.engine` is `ObjectPublicAbstractDoBoDoInBoObDoInSiBoUnique` in StrikeCore.dll (reference it). Notes hit
+  counter: engine `field_Public_Int32_1` / `_5` / `_6` (all equal while hitting everything), score `prop_Int32_2`.
+- Restart (works, = pause menu Restart): `gm.Method_Public_Void_Boolean_PDM_0(true)` then
+  `SceneManager.LoadScene(SceneManager.GetActiveScene().name)`. (`(false)` is the quit path.)
+- Hyperspeed (works, looks right only when all three change together; all 7 by default here):
+  `DrumsNoteRenderer.noteSpeed`, `player.highwayScroll.field_Private_Single_1` (texture scroll, rate = value/6),
+  `player.beatRenderer.field_Private_Single_0` (beat lines). The note renderer: walk the hierarchy from
+  `player.transform.root` with `GetComponent(Il2CppType.Of<DrumsNoteRenderer>())`: `GetComponentInChildren<T>` is
+  stripped. `noteZPosFarLimit` (7.87) = where notes appear (short-highway trap candidate, not yet confirmed).
+- Audio: Clone Hero uses BASS (`Clone Hero_Data/Plugins/x86_64/bass.dll`). `BASS_SetConfig(5 = GVOL_STREAM, 0..10000)`
+  mutes the song stems (player's level was 3400: save it and restore exactly; always fade, ~1.5 s smoothstep, the user
+  found jumps painful in headphones); `4 = GVOL_SAMPLE` affects the other sounds.
+- Earthquake: moving `player.mainCamera.transform.localPosition` randomly (0.15 units every frame) works but felt
+  too shaky: use a smaller, smooth (Perlin) sway with ease in/out.
+- Short highway: changing `noteZPosFarLimit` mid-song shows nothing noticeable (probably read when notes spawn).
+- Hyperspeed ramp: easing all three values over 2 s (smoothstep) instead of jumping; the user asked for gradual changes.
+- Not working: `BrutalFader.isBrutalMode = true` alone shows nothing. Star power value not found yet (`SPBar.field_Private_Single_0` = -1).
+- Highway far end on screen: project `player.highwayScroll.field_Private_SpriteRenderer_0.bounds` corners with
+  `player.mainCamera.WorldToScreenPoint` (y 838 of 1440 here); the mod puts notifications 60 px above it.
+
+### Note counters (engine, same on guitar and drums)
+
+- `engine.field_Public_Int32_6`: notes hit. `engine.field_Protected_Int32_1`: notes in the chart (a chord is one).
+- Results-screen accuracy = hits * 100 / notes, truncated (31/40 showed 77%).
+- Checked on guitar with singles, chords, sustains, HOPOs, taps, open notes and a solo: each counts as one note (31/38 showed 81%).
+- `engine.field_Public_Int32_10` counts misses *and* overstrums: it can exceed the note count, don't use it for accuracy.
+- `engine.field_Public_Int32_1` is the current streak.
+- No Fail on: `player.healthContainer` is inactive. Song title: `gm.song.field_Public_String_0` (name), `_1` (artist).

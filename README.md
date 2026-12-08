@@ -17,9 +17,9 @@ Player guide: [apworld/clone_hero/docs/setup_en.md](apworld/clone_hero/docs/setu
 - `python tools/build_release.py` → `dist/CloneHeroArchipelago-<version>.zip` (needs the .NET SDK, a Clone Hero
   with BepInEx started once for the mod's references, and the BepInEx zip in `vendor/`: the script says where to get it)
 
-Tests: `test/setup/*.ps1` (setup and song list tools).
+Tests: `test/setup/*.ps1` (setup and song list tools), `python test/unit/test_playreport.py` (song result cross-check).
 
-Status: drums only for now; tested with Clone Hero v1.1.0.6161.
+Status: release candidate; every instrument (guitar and drums confirmed in play), tested with Clone Hero v1.1.0.6161.
 
 ## License
 

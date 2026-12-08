@@ -21,14 +21,20 @@ internal class Badge
     Image dot;
     TextMeshProUGUI label;
     string shown;
+    GameObject effectsPanel;
+    RectTransform effectsRect;
+    TextMeshProUGUI effectsLabel;
+    string effectsShown = "";
 
     public Badge(BadgeCorner corner) => this.corner = corner;
 
     /// <summary>Updates the badge from the client's status (null: the client isn't running).</summary>
-    public void Show(ClientStatus status)
+    public void Show(ClientStatus status, string effectLines = "")
     {
         if (corner == BadgeCorner.Hidden || (root == null && !Build()))
             return;
+
+        ShowEffects(effectLines ?? "");
 
         string text;
         bool connected = status is { Connected: true };
@@ -52,6 +58,19 @@ internal class Badge
         label.text = text;
         var size = label.GetPreferredValues(text);
         panelRect.sizeDelta = new Vector2(size.x + 38, 30);
+    }
+
+    /// <summary>Active traps and gifts, one per line, just under the badge.</summary>
+    void ShowEffects(string lines)
+    {
+        if (lines == effectsShown) return;
+        effectsShown = lines;
+        effectsPanel.SetActive(lines.Length > 0);
+        if (lines.Length == 0) return;
+
+        effectsLabel.text = lines;
+        var size = effectsLabel.GetPreferredValues(lines);
+        effectsRect.sizeDelta = new Vector2(size.x + 24, size.y + 10);
     }
 
     static string Safe(string text) => (text ?? "").Replace("<", "<​");
@@ -110,6 +129,31 @@ internal class Badge
         textRect.anchorMax = Vector2.one;
         textRect.offsetMin = new Vector2(28, 0);
         textRect.offsetMax = new Vector2(-8, 0);
+
+        // Active traps and gifts: a panel just under the badge, growing down
+        effectsPanel = new GameObject("Effects");
+        effectsPanel.transform.SetParent(root.transform, false);
+        effectsPanel.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.55f);
+        effectsRect = effectsPanel.transform.Cast<RectTransform>();
+        effectsRect.anchorMin = effectsRect.anchorMax = anchor;
+        effectsRect.pivot = new Vector2(anchor.x, 1);
+        effectsRect.anchoredPosition = new Vector2(margin.x, anchor.y == 0 ? margin.y - 4 : margin.y - 34);
+
+        var effectsText = new GameObject("Text");
+        effectsText.transform.SetParent(effectsPanel.transform, false);
+        effectsLabel = effectsText.AddComponent<TextMeshProUGUI>();
+        effectsLabel.font = font;
+        effectsLabel.fontSize = 18;
+        effectsLabel.color = Color.white;
+        effectsLabel.alignment = anchor.x == 0 ? TextAlignmentOptions.TopLeft : TextAlignmentOptions.TopRight;
+        effectsLabel.richText = true;
+        effectsLabel.enableWordWrapping = false;
+        var effectsTextRect = effectsText.transform.Cast<RectTransform>();
+        effectsTextRect.anchorMin = Vector2.zero;
+        effectsTextRect.anchorMax = Vector2.one;
+        effectsTextRect.offsetMin = new Vector2(12, 5);
+        effectsTextRect.offsetMax = new Vector2(-12, -5);
+        effectsPanel.SetActive(false);
         return true;
     }
 }

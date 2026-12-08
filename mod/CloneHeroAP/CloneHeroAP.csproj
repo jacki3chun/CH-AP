@@ -4,11 +4,16 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>CloneHeroAP</AssemblyName>
-    <Version>0.1.1</Version>
+    <Version>1.0.0</Version>
     <!-- A Clone Hero install with BepInEx 6 (IL2CPP) that has been started once, so BepInEx/interop exists -->
     <GameDir Condition="'$(GameDir)' == ''">..\..\lab\CloneHero</GameDir>
     <Interop>$(GameDir)\BepInEx\interop</Interop>
     <Core>$(GameDir)\BepInEx\core</Core>
+    <!-- No debug symbols or build paths in the DLL: it's published, and the path would name the build machine's user -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=CloneHeroAP</PathMap>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="$(Core)\BepInEx.Core.dll" Private="false" />
@@ -17,11 +22,16 @@
     <Reference Include="$(Core)\Il2CppInterop.Common.dll" Private="false" />
     <Reference Include="$(Core)\0Harmony.dll" Private="false" />
     <Reference Include="$(Interop)\CloneHero.dll" Private="false" />
+    <Reference Include="$(Interop)\StrikeCore.dll" Private="false" />
     <Reference Include="$(Interop)\Il2Cppmscorlib.dll" Private="false" />
     <Reference Include="$(Interop)\UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="$(Interop)\UnityEngine.UIModule.dll" Private="false" />
     <Reference Include="$(Interop)\UnityEngine.UI.dll" Private="false" />
     <Reference Include="$(Interop)\Unity.TextMeshPro.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Trap sounds, made by tools/make_sounds.py -->
+    <EmbeddedResource Include="Sounds\*.wav" LogicalName="Sounds.%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="Deploy" AfterTargets="Build" Condition="'$(Deploy)' != 'false'">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameDir)\BepInEx\plugins\CloneHeroAP" />

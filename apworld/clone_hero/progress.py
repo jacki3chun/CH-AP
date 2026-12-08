@@ -6,12 +6,22 @@ from dataclasses import dataclass, field
 from . import ids
 from .scores import Score, SongScores
 
-# Instrument option value -> Clone Hero instrument numbers in scoredata.bin.
-# Provisional: a drums-only player's file has 9 (most), 8 and 6. The other instruments aren't known yet.
+# Instrument option value -> Clone Hero instrument numbers in scoredata.bin. The numbers are the game's own instrument
+# list (StrikeCore): Guitar 0, Bass 1, Rhythm 2, GuitarCoop 3, SixFretGuitar 4, SixFretBass 5, Drums 6, Keys 7, Band 8,
+# ProDrums 9, SixFretRhythm 10, SixFretGuitarCoop 11. Confirmed: guitar 0; a drums player's file has 9 (most), 8, 6.
 INSTRUMENT_OPTION_NAMES = {0: "guitar", 1: "bass", 2: "rhythm", 3: "coop", 4: "keys", 5: "drums", 6: "guitarghl",
-                           7: "bassghl", 99: "any"}
+                           7: "bassghl", 8: "rhythmghl", 9: "coopghl", 99: "any"}
 INSTRUMENT_IDS: dict[str, set[int]] = {
+    "guitar": {0},
+    "bass": {1},
+    "rhythm": {2},
+    "coop": {3},
+    "keys": {7},
     "drums": {6, 8, 9},
+    "guitarghl": {4},
+    "bassghl": {5},
+    "rhythmghl": {10},
+    "coopghl": {11},
 }
 
 GOAL_SETLIST, GOAL_CLEARS, GOAL_STARS, GOAL_FULL_COMBOS = 0, 1, 2, 3
@@ -66,14 +76,21 @@ class Rules:
         return self.instrument == "any" or self.instrument in INSTRUMENT_IDS
 
     def qualifies(self, score: Score) -> bool:
+        return self.qualifies_play(score.instrument, score.difficulty, score.speed)
+
+    def qualifies_play(self, instrument: int | None, difficulty: int | None, speed: int) -> bool:
+        """Instrument, difficulty (0 easy .. 3 expert) and speed (percent) meet the slot's rules."""
         if self.instrument != "any" and self.instrument in INSTRUMENT_IDS:
-            if score.instrument not in INSTRUMENT_IDS[self.instrument]:
+            if instrument not in INSTRUMENT_IDS[self.instrument]:
                 return False
 
-        if score.difficulty != self.difficulty and not (self.harder_counts and score.difficulty > self.difficulty):
+        if difficulty is None:
             return False
 
-        return score.speed >= self.minimum_speed
+        if difficulty != self.difficulty and not (self.harder_counts and difficulty > self.difficulty):
+            return False
+
+        return speed >= self.minimum_speed
 
 
 # Baseline: scores when the player first connected. {checksum: [play_count, [[instrument, difficulty, accuracy,
@@ -136,7 +153,8 @@ def song_result(checksums: set[str], scores: dict[str, SongScores], baseline: Ba
             else:
                 counts = not (rules.ignore_existing and pre_seed)
 
-            good_enough = score.accuracy >= rules.clear_min_accuracy
+            # A failed play is saved with a score of 0: never a clear
+            good_enough = score.accuracy >= rules.clear_min_accuracy and score.score > 0
 
             if not counts:
                 result.cleared = result.cleared or (played_since and good_enough)

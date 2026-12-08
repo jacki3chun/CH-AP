@@ -12,7 +12,7 @@ Layout (little-endian), worked out from a 909-song file whose MD5s matched the c
         u8        play_count (wraps at 255?)
         u16       unknown    always 0 so far
         score_count x (16 bytes):
-            u16   instrument  see INSTRUMENTS (only drums seen so far: 6, 8, 9)
+            u16   instrument  see progress.INSTRUMENT_IDS (the game's instrument list)
             u8    difficulty  0 easy, 1 medium, 2 hard, 3 expert
             u8    accuracy    percent of notes hit, rounded
             u8    full_combo  1 = full combo
@@ -32,7 +32,7 @@ from pathlib import Path
 
 SCOREDATA_VERSION = 0x01346541
 
-# Provisional: confirmed only that a drums-only player has 9 (most), 8 and 6.
+# Names are in progress.INSTRUMENT_IDS and playreport.INSTRUMENT_NUMBERS.
 INSTRUMENTS: dict[int, str] = {}
 
 

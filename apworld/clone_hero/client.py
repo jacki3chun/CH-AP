@@ -1,14 +1,16 @@
 """Clone Hero Archipelago client.
 
-No game mod: the client watches Clone Hero's scoredata.bin for results, and shows unlocked songs to the game by
+Works without the game mod: the client watches Clone Hero's scoredata.bin for results, and shows unlocked songs to the game by
 linking them into an "Archipelago Songs" folder (junctions: nothing is copied or moved). While connected, Clone
-Hero is switched to that folder (see folders.py); rescan songs in Clone Hero after each unlock.
+Hero is switched to that folder (see folders.py); rescan songs in Clone Hero after each unlock. With the mod
+(modbridge.py), songs rescan by themselves, and traps, gifts and DeathLink work.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,7 @@ from CommonClient import (
 )
 from NetUtils import ClientStatus
 
-from . import folders, ids, library, modbridge, progress
+from . import folders, ids, library, modbridge, playreport, progress
 from .scores import ScoreFormatError, SongScores, read_scoredata
 
 POLL_SECONDS = 2.0
@@ -32,6 +34,9 @@ CONFIG_NAME = "archipelago_client.json"
 BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 ITEM_SLOT = {ids.BASE_ID + s: s for s in range(1, ids.MAX_SONGS + 1)}
 SETLIST_PIECE_ID = ids.ITEM_TABLE[ids.SETLIST_PIECE]
+CLEAR_TOKEN_ID = ids.ITEM_TABLE[ids.CLEAR_TOKEN]
+TRAP_EFFECTS = {ids.ITEM_TABLE[name]: effect for name, effect in ids.TRAPS.items()}
+GIFT_EFFECTS = {ids.ITEM_TABLE[name]: effect for name, effect in ids.GIFTS.items() if effect}
 
 
 class CloneHeroCommandProcessor(ClientCommandProcessor):
@@ -93,6 +98,11 @@ class CloneHeroCommandProcessor(ClientCommandProcessor):
                         "after unlocks).")
         return True
 
+    def _cmd_clear(self, *song: str) -> bool:
+        """Spend a Clear Token: /clear <song number or part of its name> sends that unlocked song's Clear check.
+        Without a song, shows your tokens and the songs you can use one on."""
+        return self.ctx.use_clear_token(" ".join(song).strip())
+
     def _cmd_rescan(self) -> bool:
         """Scan your song library again (after adding songs)."""
         self.ctx.rescan()
@@ -149,6 +159,16 @@ class CloneHeroContext(CommonContext):
         self.links_dirty = True
         self.goal_sent = False
 
+        # Traps, gifts and DeathLink
+        self.pending_effects: list[dict] = []  # waiting for the mod (Clone Hero closed)
+        self.tokens_used = 0
+        self.tokens_loaded = False
+        self.fails = 0  # song fails since the last death sent (DeathLink amnesty)
+        # Songs survived with No Fail off ("1".."N", "goal"): cleared whatever the accuracy (needs the mod)
+        self.survived: set[str] = set()
+        # Song-end events from the mod waiting for the game's own report to confirm them: [(deadline, event)]
+        self.unconfirmed: list[tuple[float, dict]] = []
+
     # ---- Paths and config ----
 
     @property
@@ -165,7 +185,7 @@ class CloneHeroContext(CommonContext):
 
     def _load_config(self) -> dict[str, Any]:
         try:
-            return json.loads(self.config_path.read_text(encoding="utf-8"))
+            return json.loads(self.config_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {}
 
@@ -206,6 +226,14 @@ class CloneHeroContext(CommonContext):
     def unlocks_key(self) -> str:
         return f"clone_hero_unlocks_{self.team}_{self.slot}"
 
+    @property
+    def survived_key(self) -> str:
+        return f"clone_hero_survived_{self.team}_{self.slot}"
+
+    @property
+    def tokens_key(self) -> str:
+        return f"clone_hero_tokens_used_{self.team}_{self.slot}"
+
     # ---- Connection ----
 
     async def server_auth(self, password_requested: bool = False) -> None:
@@ -235,7 +263,14 @@ class CloneHeroContext(CommonContext):
                 logger.warning(f"The client doesn't know how Clone Hero records {self.rules.instrument} yet: "
                                f"scores on any instrument will count.")
 
-            asyncio.create_task(self.send_msgs([{"cmd": "Get", "keys": [self.baseline_key, self.unlocks_key]}]))
+            self.tokens_loaded = False
+            self.survived = set()
+            self.fails = 0
+            self.mod.clear_events()  # fails from before connecting don't count
+            asyncio.create_task(self.update_death_link(bool(self.slot_data.get("death_link"))))
+            asyncio.create_task(self.send_msgs([{"cmd": "Get",
+                                                 "keys": [self.baseline_key, self.unlocks_key, self.tokens_key,
+                                                          self.survived_key]}]))
         elif cmd == "ReceivedItems":
             self._on_items()
         elif cmd == "Retrieved":
@@ -248,6 +283,15 @@ class CloneHeroContext(CommonContext):
                 value = keys[self.unlocks_key]
                 self.unlock_snaps = value if isinstance(value, dict) else {}
                 self.snaps_loaded = True
+
+            if self.survived_key in keys:
+                value = keys[self.survived_key]
+                self.survived |= {str(k) for k in value} if isinstance(value, dict) else set()
+
+            if self.tokens_key in keys:
+                value = keys[self.tokens_key]
+                self.tokens_used = value if isinstance(value, int) else 0
+                self.tokens_loaded = True
 
     def _on_baseline(self, value: Any) -> None:
         if isinstance(value, dict):
@@ -432,12 +476,16 @@ class CloneHeroContext(CommonContext):
 
     def result_for(self, title: str, snap_key: str) -> progress.SongResult:
         song = self.find_song(title)
+        result = progress.SongResult()
 
-        if not song:
-            return progress.SongResult()
+        if song:
+            result = progress.song_result(song.checksums, self.scores, self.baseline, self.rules,
+                                          self.unlock_snaps.get(snap_key))
 
-        return progress.song_result(song.checksums, self.scores, self.baseline, self.rules,
-                                    self.unlock_snaps.get(snap_key))
+        if snap_key in self.survived:  # finished with No Fail off: a clear, whatever the accuracy
+            result.cleared = True
+
+        return result
 
     async def take_unlock_snapshots(self) -> None:
         """Records the scores of newly unlocked songs, so only plays from now on count for them."""
@@ -536,11 +584,22 @@ class CloneHeroContext(CommonContext):
                 if item.item in ITEM_SLOT:
                     name = f"{name}: {self.song_title(ITEM_SLOT[item.item])}"
 
+                sender = self.player_names.get(item.player, str(item.player))
+                trap = item.item in TRAP_EFFECTS
+                color = "#ff7a6b" if trap else "#ffd24d"
+
                 if item.player == self.slot:
-                    self.mod.notify(f"Found {name}", "#ffd24d")
+                    self.mod.notify(f"Found {name}", color)
                 else:
-                    self.mod.notify(f"Received {name} from {self.player_names.get(item.player, item.player)}",
-                                    "#ffd24d")
+                    self.mod.notify(f"Received {name} from {sender}", color)
+
+                if trap:
+                    self.queue_effect("trap", TRAP_EFFECTS[item.item], sender)
+                elif item.item in GIFT_EFFECTS:
+                    self.queue_effect("gift", GIFT_EFFECTS[item.item], sender)
+                elif item.item == CLEAR_TOKEN_ID:
+                    logger.info(f"Got a Clear Token: /clear <song> sends an unlocked song's Clear check "
+                                f"({self.tokens_left()} left).")
             except Exception as e:  # a notification must never break the client
                 logger.debug(f"Couldn't make a notification: {e}")
 
@@ -560,6 +619,172 @@ class CloneHeroContext(CommonContext):
 
         name = self.item_names.lookup_in_slot(item_id, receiver)
         self.mod.notify(f"Sent {name} to {self.player_names.get(receiver, receiver)}", "#9ecbff")
+
+    # ---- Traps, gifts, Clear Tokens and DeathLink ----
+
+    def queue_effect(self, kind: str, name: str, source: str) -> None:
+        self.pending_effects.append({"kind": kind, "name": name, "source": source,
+                                     "seconds": float(self.slot_data.get("trap_duration", 20))})
+
+        if not self.mod.present and len(self.pending_effects) == 1:
+            logger.info("Traps and gifts wait for the Clone Hero mod: they play once Clone Hero is running.")
+
+    def send_effects(self) -> None:
+        while self.pending_effects and self.mod.present:
+            e = self.pending_effects[0]
+
+            if not self.mod.effect(e["kind"], e["name"], e["seconds"], e["source"]):
+                break
+
+            self.pending_effects.pop(0)
+
+    def tokens_left(self) -> int:
+        received = sum(1 for i in self.items_received if i.item == CLEAR_TOKEN_ID)
+        return max(0, received - self.tokens_used)
+
+    def use_clear_token(self, query: str) -> bool:
+        if not self.slot_data:
+            logger.info("Not connected.")
+            return False
+
+        if not self.tokens_loaded:
+            logger.info("Still loading your tokens, try again in a moment.")
+            return False
+
+        open_slots = [slot for slot in sorted(self.unlocked)
+                      if ids.LOCATION_TABLE[ids.song_location(slot, ids.CHECK_CLEAR)] not in self.checked_locations]
+        left = self.tokens_left()
+
+        if not query:
+            logger.info(f"Clear Tokens: {left}.")
+
+            for slot in open_slots:
+                logger.info(f"  {slot}: {self.song_title(slot)}")
+
+            if not open_slots:
+                logger.info("Every unlocked song is already cleared.")
+            return True
+
+        if left < 1:
+            logger.info("You have no Clear Tokens.")
+            return False
+
+        if query.isdigit():
+            matches = [slot for slot in open_slots if slot == int(query)]
+        else:
+            matches = [slot for slot in open_slots if query.casefold() in self.song_title(slot).casefold()]
+
+        if len(matches) != 1:
+            logger.info(f"{'No' if not matches else 'More than one'} unlocked, uncleared song matches {query!r}: "
+                        f"use its number (/clear shows them).")
+            return False
+
+        slot = matches[0]
+        self.tokens_used += 1
+        asyncio.create_task(self.send_msgs([{"cmd": "Set", "key": self.tokens_key, "default": 0, "want_reply": False,
+                                             "operations": [{"operation": "add", "value": 1}]}]))
+        asyncio.create_task(self.check_locations({ids.LOCATION_TABLE[ids.song_location(slot, ids.CHECK_CLEAR)]}))
+        logger.info(f"Used a Clear Token on {self.song_title(slot)} ({left - 1} left).")
+        return True
+
+    def on_deathlink(self, data: dict) -> None:
+        super().on_deathlink(data)
+        source = str(data.get("source", "someone"))
+        cause = str(data.get("cause") or "")  # (CommonContext already logs the death)
+
+        if self.mod.death(source, cause):
+            self.mod.notify(f"DeathLink from {source}!", "#ff7a6b")
+        else:
+            logger.info("(The Clone Hero mod isn't running, so nothing restarts.)")
+
+    def slot_key_for(self, title: str) -> str | None:
+        """The unlocked slot ("3", or "goal") playing this song, if any."""
+        key = library.song_key(title)
+
+        if self.goal_song and library.song_key(self.goal_song) == key and self.goal_unlocked():
+            return "goal"
+
+        for slot in self.unlocked:
+            if library.song_key(self.song_title(slot)) == key:
+                return str(slot)
+
+        return None
+
+    async def handle_mod_events(self) -> None:
+        """Song ends reported by the mod, acted on once the game's own report agrees (see playreport)."""
+        now = time.time()
+
+        for event in self.mod.events():
+            if event.get("type") == "song_end":
+                self.unconfirmed.append((now + playreport.REPORT_WAIT, event))
+
+        waiting = []
+
+        for deadline, event in self.unconfirmed:
+            found = playreport.read_report(self.game_dir / playreport.REPORT_FILE)
+            report, written = found if found else (None, 0.0)
+            play, why = playreport.check(event, report, written)
+
+            if play:
+                await self.song_ended(play)
+            elif now < deadline:
+                waiting.append((deadline, event))  # the game may not have written its report yet
+            else:
+                title = event.get("title") or "the song"
+                logger.warning(f"Couldn't confirm how {title} went ({why}): it doesn't count either way, "
+                               f"no DeathLink sent.")
+                self.mod.notify("Couldn't confirm the result: no DeathLink", "#ffb36b")
+
+        self.unconfirmed = waiting
+
+    async def song_ended(self, play: playreport.Play) -> None:
+        """A play the mod and the game agree on."""
+        minimum = self.rules.clear_min_accuracy
+        counts = f"{play.notes_hit}/{play.total_notes} notes, {play.accuracy}%"
+
+        if play.bot:
+            logger.info(f"{play.title} was played by the bot ({counts}): it doesn't count.")
+            return
+
+        if play.failed:
+            await self.song_failed(play.title or "a song")
+            return
+
+        key = self.slot_key_for(play.title)
+        counts_here = key is not None and self.rules.qualifies_play(play.instrument, play.difficulty, play.speed)
+
+        if not counts_here:
+            logger.info(f"Finished {play.title} ({counts}): not one of your unlocked songs with your settings.")
+        elif play.no_fail and play.accuracy < minimum:
+            logger.info(f"Finished {play.title} with No Fail on ({counts}, under {minimum}%): that's a fail.")
+            self.mod.notify(f"{play.accuracy}% with No Fail: under {minimum}%, that's a fail", "#ffb36b")
+            await self.song_failed(play.title)
+        elif play.no_fail:
+            logger.info(f"Finished {play.title} with No Fail on ({counts}).")
+        elif key not in self.survived:
+            self.survived.add(key)
+            await self.send_msgs([{"cmd": "Set", "key": self.survived_key, "default": {}, "want_reply": False,
+                                   "operations": [{"operation": "update", "value": {key: True}}]}])
+            logger.info(f"Survived {play.title} without No Fail ({counts}): cleared.")
+
+    async def song_failed(self, song: str) -> None:
+        """DeathLink for a failed song (after the forgiven fails)."""
+        if "DeathLink" not in self.tags:
+            return
+
+        amnesty = int(self.slot_data.get("death_link_amnesty", 0))
+        self.fails += 1
+
+        if self.fails > amnesty:
+            self.fails = 0
+            name = self.player_names.get(self.slot, "Someone")
+            await self.send_death(f"{name} failed {song} in Clone Hero.")
+            logger.info(f"You failed {song}: DeathLink sent.")
+            self.mod.notify("DeathLink sent!", "#ff7a6b")
+        else:
+            left = amnesty - self.fails + 1
+            logger.info(f"You failed {song}: {left} more fail(s) before a DeathLink.")
+            self.mod.notify(f"Failed! {left} more before a DeathLink", "#ffb36b")
 
     def _status_detail(self) -> str:
         if not self.songs:
@@ -591,6 +816,9 @@ class CloneHeroContext(CommonContext):
 
         if not self.slot or not self.slot_data:
             return
+
+        self.send_effects()
+        await self.handle_mod_events()
 
         if self.links_dirty:
             self.sync_links()

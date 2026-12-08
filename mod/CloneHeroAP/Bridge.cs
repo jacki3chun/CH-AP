@@ -6,7 +6,11 @@ namespace CloneHeroAP;
 /// <summary>
 /// The mailbox between the mod and the client, in %LOCALAPPDATA%/CloneHeroAP:
 /// - inbox/*.json: commands from the client, one per file, handled in name order and deleted.
-///   {"type": "rescan"} or {"type": "notify", "text": "...", "color": "#rrggbb" (optional)}
+///   {"type": "rescan"}, {"type": "notify", "text": "...", "color": "#rrggbb" (optional)},
+///   {"type": "trap" | "gift", "name": "hyperspeed", "seconds": 20, "source": "..."}, {"type": "death", "source": "..."}
+/// - outbox/*.json: events for the client, one per file (.tmp then renamed):
+///   {"type": "song_end", "title": "Artist - Name", "failed": bool, "no_fail": bool, "accuracy": 0..100,
+///    "notes_hit": n, "total_notes": n, "time": unix seconds}
 /// - mod_status.json: written every 2 seconds, so the client knows the mod is running.
 /// - client_status.json: written by the client every few seconds: {"time", "connected", "slot", "detail"}.
 /// </summary>
@@ -17,6 +21,7 @@ public class Bridge : MonoBehaviour
     internal static readonly string Dir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CloneHeroAP");
     static readonly string Inbox = Path.Combine(Dir, "inbox");
+    static readonly string Outbox = Path.Combine(Dir, "outbox");
     static readonly string StatusFile = Path.Combine(Dir, "mod_status.json");
     static readonly string ClientStatusFile = Path.Combine(Dir, "client_status.json");
     const int ClientStaleSeconds = 10;
@@ -24,8 +29,10 @@ public class Bridge : MonoBehaviour
     float nextPoll, nextStatus;
     bool rescanPending, rescanRunning;
     readonly Notifier notifier = new();
+    Effects effects;
     Badge badge;
-    float nextBadge;
+    float nextBadge, nextClientRead;
+    ClientStatus client;
 
     void Start()
     {
@@ -40,12 +47,17 @@ public class Bridge : MonoBehaviour
     {
         var now = Time.unscaledTime;
         notifier.Tick(now);
+        effects ??= new Effects(notifier);
+
+        try { effects.Tick(); }
+        catch (Exception e) { Plugin.L.LogWarning($"Effects: {e.Message}"); }
 
         if (now >= nextBadge)
         {
-            nextBadge = now + 1f;
+            nextBadge = now + 0.25f;
             badge ??= new Badge(Plugin.BadgeCorner);
-            badge.Show(ReadClientStatus());
+            if (now >= nextClientRead) { nextClientRead = now + 1f; client = ReadClientStatus(); }
+            badge.Show(client, effects.Lines());
         }
 
         if (now >= nextPoll)
@@ -102,6 +114,14 @@ public class Bridge : MonoBehaviour
             case "rescan":
                 rescanPending = true;
                 break;
+            case "trap":
+            case "gift":
+                effects.Add(cmd.GetProperty("type").GetString(), cmd.GetProperty("name").GetString(),
+                            cmd.TryGetProperty("seconds", out var sec) ? (float)sec.GetDouble() : 20f);
+                break;
+            case "death":
+                effects.Death(cmd.TryGetProperty("source", out var src) ? src.GetString() : "someone");
+                break;
             case "notify":
                 var color = cmd.TryGetProperty("color", out var c) ? c.GetString() : null;
                 notifier.Show(cmd.GetProperty("text").GetString(), color);
@@ -153,6 +173,21 @@ public class Bridge : MonoBehaviour
         }
         catch (IOException) { }
     }
+
+    /// <summary>An event for the client.</summary>
+    internal static void WriteEvent(Dictionary<string, object> data)
+    {
+        try
+        {
+            Directory.CreateDirectory(Outbox);
+            var name = Path.Combine(Outbox, $"{DateTime.UtcNow.Ticks:D20}_{Guid.NewGuid():N}");
+            File.WriteAllText(name + ".tmp", JsonSerializer.Serialize(data));
+            File.Move(name + ".tmp", name + ".json");
+        }
+        catch (IOException e) { Plugin.L.LogWarning($"Couldn't write an event: {e.Message}"); }
+    }
+
+    void OnDestroy() => Audio.Restore();
 
     static void TryDelete(string file)
     {

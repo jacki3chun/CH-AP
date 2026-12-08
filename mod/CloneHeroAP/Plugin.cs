@@ -13,7 +13,7 @@ namespace CloneHeroAP;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ap.clonehero";
-    public const string Version = "0.1.1";
+    public const string Version = "1.0.0";
 
     internal static BepInEx.Logging.ManualLogSource L;
     internal static BadgeCorner BadgeCorner = BadgeCorner.BottomLeft;
@@ -84,4 +84,48 @@ internal static class Game
     /// <summary>A font the game already uses, for our notifications.</summary>
     internal static TMPro.TMP_FontAsset Font =>
         Scanner != null && Scanner.mainText != null ? Scanner.mainText.font : TMPro.TMP_Settings.defaultFontAsset;
+
+    /// <summary>The game's GameManager while a song is loaded (the gameplay screen), else null.</summary>
+    internal static GameManager Song
+    {
+        get
+        {
+            var gm = GameManager.field_Private_Static_GameManager_0;
+            return gm != null && gm.songLoaded ? gm : null;
+        }
+    }
+
+    /// <summary>Screen height (pixels from the bottom) of the far end of the highest highway, or null.</summary>
+    internal static float? HighwayTopY()
+    {
+        try
+        {
+            var gm = Song;
+            if (gm == null || gm.playerObjects == null) return null;
+            float? top = null;
+
+            foreach (var player in gm.playerObjects)
+            {
+                var sprite = player?.highwayScroll?.field_Private_SpriteRenderer_0;
+                var camera = player?.mainCamera;
+                if (sprite == null || camera == null) continue;
+
+                var b = sprite.bounds;
+                for (int i = 0; i < 8; i++)
+                {
+                    var corner = new UnityEngine.Vector3(
+                        (i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
+                    var point = camera.WorldToScreenPoint(corner);
+                    if (point.z > 0 && (top == null || point.y > top)) top = point.y;
+                }
+            }
+
+            return top;
+        }
+        catch (Exception e)
+        {
+            Plugin.L.LogDebug($"HighwayTopY: {e.Message}");
+            return null;
+        }
+    }
 }

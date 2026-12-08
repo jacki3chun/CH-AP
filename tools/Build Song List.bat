@@ -19,6 +19,11 @@ $OutFile = Join-Path $Here 'Player.yaml'
 $InstrumentKeys = [ordered]@{
     guitar = 'diff_guitar'; bass = 'diff_bass'; rhythm = 'diff_rhythm'; coop = 'diff_guitar_coop'
     keys = 'diff_keys'; drums = 'diff_drums'; guitarghl = 'diff_guitarghl'; bassghl = 'diff_bassghl'
+    rhythmghl = 'diff_rhythm_ghl'; coopghl = 'diff_guitar_coop_ghl'
+}
+$InstrumentNames = [ordered]@{
+    guitar = 'Guitar'; bass = 'Bass'; rhythm = 'Rhythm'; coop = 'Guitar Coop'; keys = 'Keys'; drums = 'Drums'
+    guitarghl = '6-Fret Guitar'; bassghl = '6-Fret Bass'; rhythmghl = '6-Fret Rhythm'; coopghl = '6-Fret Coop'
 }
 
 function Read-SongText([string]$Path) {
@@ -98,7 +103,6 @@ function Get-Intensity($Song, [string]$Instrument) {
 }
 
 $StateFile = Join-Path $env:LOCALAPPDATA 'CloneHeroAP\songlist.json'
-$Instrument = 'drums'  # the only instrument the apworld supports for now
 
 # ---------------------------------------------------------------- YAML
 
@@ -106,13 +110,13 @@ $Instrument = 'drums'  # the only instrument the apworld supports for now
 $OptionDefs = @(
     @{ Key = 'song_count'; Default = 30; Help = 'How many songs from your list this seed uses, picked at random. 0 uses them all (up to 500).' }
     @{ Key = 'starting_songs'; Default = 3; Help = 'Songs unlocked from the start (1-20). The rest are items.' }
-    @{ Key = 'instrument'; Default = 'drums'; Help = 'The instrument scores must be on. Only drums for now (every drums mode counts).' }
+    @{ Key = 'instrument'; Default = 'drums'; Help = 'The instrument scores must be on: guitar, bass, rhythm, coop, keys, drums (every drums mode), or the 6-fret guitarghl, bassghl, rhythmghl, coopghl.' }
     @{ Key = 'difficulty'; Default = 'expert'; Help = 'The difficulty scores must be on: easy, medium, hard or expert.' }
     @{ Key = 'harder_difficulties_count'; Default = $true; Help = 'Scores on a harder difficulty than the one above also count.' }
     @{ Key = 'minimum_speed'; Default = 100; Help = 'Lowest song speed, in percent (10-100), a score may be played at to count.' }
     @{ Key = 'existing_scores'; Default = 'ignore'; Help = 'Scores you already had before this seed. ignore: on songs played before, a check needs a new best. count: old scores count as soon as a song unlocks.' }
     @{ Key = 'song_visibility'; Default = 'hidden'; Help = 'hidden: Clone Hero only shows the songs you have unlocked. visible: every song of the seed shows from the start, but nothing counts until a song is unlocked (honor mode).' }
-    @{ Key = 'clear_minimum_accuracy'; Default = 50; Help = 'Lowest accuracy (percent of notes hit) that counts as clearing a song. Stops No Fail from clearing songs you did not play. 0: finishing is enough.' }
+    @{ Key = 'clear_minimum_accuracy'; Default = 85; Help = 'With No Fail on: lowest accuracy (percent of notes hit) for a clear; finishing under it counts as a fail (DeathLink too). With No Fail off, finishing is a clear. Without the mod, every clear needs it. 0: finishing is always enough.' }
     @{ Key = 'star_checks'; Default = @('3 Stars', '5 Stars'); Help = 'A check for reaching each of these star counts on a song: "1 Star", "2 Stars" ... "7 Stars".' }
     @{ Key = 'accuracy_check'; Default = 0; Help = 'A check for reaching this accuracy (percent of notes hit) on a song. 0: no accuracy check.' }
     @{ Key = 'full_combo_checks'; Default = $true; Help = 'A check for a full combo on each song.' }
@@ -123,6 +127,13 @@ $OptionDefs = @(
     @{ Key = 'setlist_pieces_required'; Default = 80; Help = '(setlist goal) Percent of the Setlist Pieces needed to unlock the goal song.' }
     @{ Key = 'goal_song_count'; Default = 15; Help = '(clears, stars and full_combos goals) How many songs must reach the goal. 0: every song in the seed.' }
     @{ Key = 'goal_stars'; Default = 5; Help = '(stars goal) Stars needed on each song (1-7).' }
+    @{ Key = 'trap_chance'; Default = 20; Help = 'Percent of the filler items that are traps (0-100). Traps need the mod: they hit during your current song, or the next one.' }
+    @{ Key = 'trap_types'; Default = @('Hyperspeed Trap', 'Mute Trap', 'Health Drain Trap', 'Mirror Trap', 'Fart Drums Trap', 'Silly Song Trap'); Help = 'The traps that can show up: Hyperspeed, Mute, Health Drain, Mirror, Fart Drums and Silly Song (each name ends in " Trap").' }
+    @{ Key = 'trap_duration'; Default = 20; Help = 'How long each trap lasts, in seconds (5-60).' }
+    @{ Key = 'gift_chance'; Default = 15; Help = 'Percent of the filler items that are gifts (0-100).' }
+    @{ Key = 'gift_types'; Default = @('Health Boost', 'Clear Token'); Help = 'Health Boost fills your rock meter (needs the mod). Clear Token: /clear <song> in the client sends an unlocked song''s Clear check.' }
+    @{ Key = 'death_link'; Default = $false; Help = 'DeathLink: failing a song kills everyone else with DeathLink, and their deaths restart your song. Needs the mod.' }
+    @{ Key = 'death_link_amnesty'; Default = 0; Help = '(DeathLink) How many of your fails are forgiven before one sends a death (0-20).' }
 )
 
 function ConvertTo-YamlString([string]$Text) {
@@ -277,9 +288,9 @@ function Get-StartFile {
     return $OutFile
 }
 
-# Every playable song under the folders: Title, Key, Drums (chart difficulty, $null if unknown) and Folder. Songs
-# without a chart for the instrument are left out, and so are duplicate titles (the first one found wins).
-function Read-Library($Roots) {
+# Every playable song under the folders: Title, Key, Level (the instrument's chart difficulty, $null if unknown) and
+# Folder. Songs without a chart for the instrument are left out, and so are duplicate titles (the first one wins).
+function Read-Library($Roots, [string]$Instrument = 'drums') {
     $songs = [ordered]@{}
     $stats = @{ NoChart = 0; Duplicates = 0; Problems = New-Object System.Collections.ArrayList }
 
@@ -299,7 +310,7 @@ function Read-Library($Roots) {
 
             $key = Get-SongKey $song.Title
             if ($songs.Contains($key)) { $stats.Duplicates++; continue }
-            $songs[$key] = [pscustomobject]@{ Title = $song.Title; Key = $key; Drums = $level; Folder = $root }
+            $songs[$key] = [pscustomobject]@{ Title = $song.Title; Key = $key; Level = $level; Folder = $root }
         }
     }
     return @{ Songs = @($songs.Values); Stats = $stats }
@@ -355,9 +366,13 @@ foreach ($b in $addFolder, $removeFolder, $scanButton) { $b.Anchor = 'Top,Right'
 $songGroup = Add-Control $form (New-Object Windows.Forms.GroupBox) 12 142 618 550
 $songGroup.Text = 'Songs (tick the ones to play)'; $songGroup.Anchor = 'Top,Bottom,Left,Right'
 [void](Add-Control $songGroup (New-Text 'Search') 12 26 50)
-$search = Add-Control $songGroup (New-Object Windows.Forms.TextBox) 64 23 200
-[void](Add-Control $songGroup (New-Text 'Drums difficulty at least') 276 26 150)
-$minLevel = Add-Control $songGroup (New-Object Windows.Forms.NumericUpDown) 428 23 50
+$search = Add-Control $songGroup (New-Object Windows.Forms.TextBox) 64 23 150
+[void](Add-Control $songGroup (New-Text 'Instrument') 222 26 72)
+$instrumentBox = New-Object Windows.Forms.ComboBox; $instrumentBox.DropDownStyle = 'DropDownList'
+$instrumentBox.Items.AddRange([object[]]@($InstrumentNames.get_Values()))
+$instrumentBox = Add-Control $songGroup $instrumentBox 294 23 120
+[void](Add-Control $songGroup (New-Text 'level at least') 424 26 80)
+$minLevel = Add-Control $songGroup (New-Object Windows.Forms.NumericUpDown) 506 23 50
 $minLevel.Minimum = 0; $minLevel.Maximum = 6
 $selectAll = Add-Control $songGroup (New-ButtonControl 'Select all') 12 54 120
 $selectNone = Add-Control $songGroup (New-ButtonControl 'Select none') 138 54 120
@@ -367,7 +382,7 @@ $countLabel.Anchor = 'Top,Left,Right'
 $table = New-Object Data.DataTable
 [void]$table.Columns.Add('Play', [bool])
 [void]$table.Columns.Add('Song', [string])
-[void]$table.Columns.Add('Drums', [int])
+[void]$table.Columns.Add('Level', [int])
 [void]$table.Columns.Add('Folder', [string])
 [void]$table.Columns.Add('Key', [string])
 $view = New-Object Data.DataView($table)
@@ -380,10 +395,11 @@ $grid.DataSource = $view
 $grid.Add_DataBindingComplete({
     if (-not $grid.Columns['Key'].Visible) { return }
     $grid.Columns['Key'].Visible = $false
-    foreach ($name in 'Song', 'Drums', 'Folder') { $grid.Columns[$name].ReadOnly = $true }
+    foreach ($name in 'Song', 'Level', 'Folder') { $grid.Columns[$name].ReadOnly = $true }
+    $grid.Columns['Level'].HeaderText = $InstrumentNames[$script:Instrument]
     $grid.Columns['Play'].SortMode = 'NotSortable'; $grid.Columns['Play'].ToolTipText = 'Click to tick or untick every shown song'
     $grid.Columns['Play'].FillWeight = 12; $grid.Columns['Song'].FillWeight = 100
-    $grid.Columns['Drums'].FillWeight = 16; $grid.Columns['Folder'].FillWeight = 40
+    $grid.Columns['Level'].FillWeight = 22; $grid.Columns['Folder'].FillWeight = 40
 })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { [void]$grid.CommitEdit('Commit') } })
 $grid.Add_CellValueChanged({ Update-Count })
@@ -402,7 +418,12 @@ function Add-Option([string]$Label, $Control, [int]$Width = 150) {
 function New-Combo($Items) { $c = New-Object Windows.Forms.ComboBox; $c.DropDownStyle = 'DropDownList'; $c.Items.AddRange([object[]]$Items); return $c }
 function New-Number([int]$Min, [int]$Max) { $n = New-Object Windows.Forms.NumericUpDown; $n.Minimum = $Min; $n.Maximum = $Max; return $n }
 
-$slotBox = Add-Option 'Slot name' (New-Object Windows.Forms.TextBox)
+$slotBox = Add-Option 'Player name (required)' (New-Object Windows.Forms.TextBox)
+$tips = New-Object Windows.Forms.ToolTip
+$tips.SetToolTip($slotBox, 'Your player name in the room: the name you connect with in the Clone Hero Client. Must be unique among the players.')
+# Grey hint text inside the empty box (EM_SETCUEBANNER)
+Add-Type -Namespace ChSongList -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);'
+$slotBox.Add_HandleCreated({ [void][ChSongList.Native]::SendMessage($slotBox.Handle, 0x1501, [IntPtr]1, 'your name in the room') })
 $difficultyBox = Add-Option 'Difficulty' (New-Combo @('easy', 'medium', 'hard', 'expert'))
 $countBox = Add-Option 'Songs in the seed (0 = all)' (New-Number 0 500) 70
 $startBox = Add-Option 'Starting songs' (New-Number 1 20) 70
@@ -417,7 +438,11 @@ for ($i = 1; $i -le 7; $i++) {
 }
 $script:row += 2
 $fcBox = New-Object Windows.Forms.CheckBox; $fcBox.Text = 'Full combo checks'; $fcBox.AutoSize = $true
-[void](Add-Control $optGroup $fcBox 12 (24 + $script:row * 31) 200); $script:row++
+[void](Add-Control $optGroup $fcBox 12 (24 + $script:row * 31) 170)
+$deathBox = New-Object Windows.Forms.CheckBox; $deathBox.Text = 'DeathLink'; $deathBox.AutoSize = $true
+[void](Add-Control $optGroup $deathBox 190 (24 + $script:row * 31) 140); $script:row++
+$trapBox = Add-Option 'Traps / gifts (% of filler)' (New-Number 0 100) 70
+$giftBox = Add-Control $optGroup (New-Number 0 100) 270 (24 + ($script:row - 1) * 31) 70
 
 $goalBox = Add-Option 'Goal' (New-Combo @('setlist', 'clears', 'stars', 'full_combos'))
 $goalSongBox = Add-Option 'Goal song (empty = random)' (New-Object Windows.Forms.ComboBox)
@@ -426,7 +451,7 @@ $piecesBox = Add-Option 'Setlist Pieces' (New-Number 1 100) 70
 $requiredBox = Add-Option 'Pieces needed (%)' (New-Number 1 100) 70
 $goalCountBox = Add-Option 'Goal song count (0 = all)' (New-Number 0 500) 70
 $goalStarsBox = Add-Option 'Goal stars' (New-Number 1 7) 70
-$note = Add-Control $optGroup (New-Text 'Every other option is in the saved file, with explanations.') 12 (28 + $script:row * 31) 326 36
+$note = Add-Control $optGroup (New-Text 'Every other option is in the saved file, explained.') 12 (28 + $script:row * 31) 326 20
 $note.ForeColor = [Drawing.Color]::DimGray
 
 function Update-GoalFields {
@@ -458,8 +483,11 @@ function Set-Number($Box, $Value) { $n = 0; if ([int]::TryParse([string]$Value, 
 function Set-Choice($Box, $Value) { $i = $Box.Items.IndexOf([string]$Value); if ($i -lt 0) { $i = 0 }; $Box.SelectedIndex = $i }
 function Test-True($Value) { return [string]$Value -in @('True', 'true', '1', 'yes', 'on') }
 
-$slotBox.Text = if ($previous -and $previous.Slot) { $previous.Slot } else { 'Player{number}' }
+$slotBox.Text = if ($previous -and $previous.Slot) { $previous.Slot } else { '' }
 Set-Choice $difficultyBox (Get-Option 'difficulty')
+$script:Instrument = [string](Get-Option 'instrument')
+if (-not $InstrumentNames.Contains($script:Instrument)) { $script:Instrument = 'drums' }
+$instrumentBox.SelectedIndex = @($InstrumentNames.get_Keys()).IndexOf($script:Instrument)
 Set-Number $countBox (Get-Option 'song_count')
 Set-Number $startBox (Get-Option 'starting_songs')
 Set-Choice $visibilityBox (Get-Option 'song_visibility')
@@ -467,6 +495,9 @@ Set-Number $accuracyBox (Get-Option 'clear_minimum_accuracy')
 $stars = @(Get-Option 'star_checks')
 for ($i = 1; $i -le 7; $i++) { $starBoxes[$i - 1].Checked = $stars -contains $(if ($i -eq 1) { '1 Star' } else { "$i Stars" }) }
 $fcBox.Checked = Test-True (Get-Option 'full_combo_checks')
+$deathBox.Checked = Test-True (Get-Option 'death_link')
+Set-Number $trapBox (Get-Option 'trap_chance')
+Set-Number $giftBox (Get-Option 'gift_chance')
 Set-Choice $goalBox (Get-Option 'goal')
 $goalSongBox.Text = [string](Get-Option 'goal_song')
 Set-Number $piecesBox (Get-Option 'setlist_pieces')
@@ -494,7 +525,7 @@ function Update-Filter {
     $parts = @()
     $text = $search.Text.Trim()
     if ($text) { $parts += "Song LIKE '%" + (($text -replace "'", "''") -replace '([\[\]\*%])', '[$1]') + "%'" }
-    if ($minLevel.Value -gt 0) { $parts += "Drums >= $([int]$minLevel.Value)" }
+    if ($minLevel.Value -gt 0) { $parts += "Level >= $([int]$minLevel.Value)" }
     $view.RowFilter = $parts -join ' AND '
 
     # Without a filter the buttons act on every song: say so
@@ -521,13 +552,13 @@ function Invoke-Scan {
     $form.Cursor = 'WaitCursor'
     $status.Text = 'Scanning...'
     $form.Refresh()
-    try { $library = Read-Library $roots } finally { $form.Cursor = 'Default' }
+    try { $library = Read-Library $roots $script:Instrument } finally { $form.Cursor = 'Default' }
 
     $table.BeginLoadData()
     $table.Rows.Clear()
     foreach ($s in $library.Songs) {
-        $drums = if ($null -eq $s.Drums) { [DBNull]::Value } else { $s.Drums }
-        [void]$table.Rows.Add(($selectEverything -or $wanted.ContainsKey($s.Key)), $s.Title, $drums, $s.Folder, $s.Key)
+        $level = if ($null -eq $s.Level) { [DBNull]::Value } else { $s.Level }
+        [void]$table.Rows.Add(($selectEverything -or $wanted.ContainsKey($s.Key)), $s.Title, $level, $s.Folder, $s.Key)
     }
     $table.EndLoadData()
     $view.Sort = 'Song ASC'
@@ -535,7 +566,7 @@ function Invoke-Scan {
     $found = @{}; foreach ($s in $library.Songs) { $found[$s.Key] = $true }
     $script:Missing = @($wanted.Keys | Where-Object { -not $found.ContainsKey($_) })
 
-    $notes = @("Found $($library.Songs.Count) songs with a drums chart.")
+    $notes = @("Found $($library.Songs.Count) songs with a $($InstrumentNames[$script:Instrument].ToLower()) chart.")
     if ($library.Stats.NoChart) { $notes += "$($library.Stats.NoChart) without one left out." }
     if ($library.Stats.Duplicates) { $notes += "$($library.Stats.Duplicates) duplicates left out." }
     if ($library.Stats.Problems.Count) { $notes += "$($library.Stats.Problems.Count) couldn't be read." }
@@ -545,6 +576,11 @@ function Invoke-Scan {
 }
 
 $scanButton.Add_Click({ Invoke-Scan })
+$instrumentBox.Add_SelectedIndexChanged({
+    $script:Instrument = @($InstrumentNames.get_Keys())[$instrumentBox.SelectedIndex]
+    if ($grid.Columns['Level']) { $grid.Columns['Level'].HeaderText = $InstrumentNames[$script:Instrument] }
+    if ($script:Ready) { Invoke-Scan }
+})
 $folderList.Add_ItemCheck({ $form.BeginInvoke([Action]{ Invoke-Scan }) | Out-Null })
 
 $addFolder.Add_Click({
@@ -586,7 +622,7 @@ $goalSongBox.Add_DropDown({
 function Save-PlayerFile([string]$Path) {
     $titles = @($table.Select('Play = true', 'Song ASC') | ForEach-Object { $_['Song'] })
     $problems = @()
-    if (-not $slotBox.Text.Trim()) { $problems += 'Give a slot name.' }
+    if (-not $slotBox.Text.Trim()) { $problems += 'Enter your player name: the name you will connect to the room with.' }
     if (-not $titles.Count) { $problems += 'Tick at least one song.' }
     elseif ($startBox.Value -ge $titles.Count) { $problems += "Starting songs ($($startBox.Value)) must be fewer than the songs you ticked ($($titles.Count))." }
     $goalSong = $goalSongBox.Text.Trim()
@@ -603,7 +639,7 @@ function Save-PlayerFile([string]$Path) {
 
     $options = @{}
     if ($previous) { foreach ($k in $previous.Options.Keys) { $options[$k] = $previous.Options[$k] } }  # keep hand edits
-    $options['instrument'] = $Instrument
+    $options['instrument'] = $script:Instrument
     $options['difficulty'] = [string]$difficultyBox.SelectedItem
     $options['song_count'] = [int]$countBox.Value
     $options['starting_songs'] = [int]$startBox.Value
@@ -611,6 +647,9 @@ function Save-PlayerFile([string]$Path) {
     $options['clear_minimum_accuracy'] = [int]$accuracyBox.Value
     $options['star_checks'] = @(for ($i = 1; $i -le 7; $i++) { if ($starBoxes[$i - 1].Checked) { if ($i -eq 1) { '1 Star' } else { "$i Stars" } } })
     $options['full_combo_checks'] = [bool]$fcBox.Checked
+    $options['death_link'] = [bool]$deathBox.Checked
+    $options['trap_chance'] = [int]$trapBox.Value
+    $options['gift_chance'] = [int]$giftBox.Value
     $options['goal'] = [string]$goalBox.SelectedItem
     $options['goal_song'] = $goalSong
     $options['setlist_pieces'] = [int]$piecesBox.Value
@@ -641,5 +680,5 @@ $openButton.Add_Click({
     else { Start-Process explorer.exe "`"$(Split-Path $script:File)`"" }
 })
 
-$form.Add_Shown({ $form.Activate(); Invoke-Scan })
+$form.Add_Shown({ $form.Activate(); $script:Ready = $true; Invoke-Scan })
 [void]$form.ShowDialog()

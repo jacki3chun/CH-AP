@@ -4,7 +4,8 @@ using UnityEngine.UI;
 
 namespace CloneHeroAP;
 
-/// <summary>A small panel at the top of the screen showing the latest few messages, each for a few seconds.</summary>
+/// <summary>A small panel showing the latest few messages, each for a few seconds: just above the far end of the
+/// highway during a song (clear of the lyrics at the top), at the top of the screen elsewhere.</summary>
 internal class Notifier
 {
     const float Seconds = 5f;
@@ -14,6 +15,9 @@ internal class Notifier
     readonly Queue<(string text, string color)> waiting = new();
     GameObject panel;
     RectTransform panelRect;
+    Canvas canvas;
+    float nextPlace;
+    string lastPlace;
     TextMeshProUGUI label;
     string shown = "";
     float now;
@@ -45,6 +49,12 @@ internal class Notifier
 
         var text2 = string.Join("\n", lines.Select(l => l.text));
 
+        if (panel != null && text2.Length > 0 && now >= nextPlace)
+        {
+            nextPlace = now + 0.5f;
+            Place();
+        }
+
         if (panel == null || text2 == shown)
             return;
 
@@ -56,6 +66,28 @@ internal class Notifier
             label.text = text2;
             var size = label.GetPreferredValues(text2);
             panelRect.sizeDelta = new Vector2(Mathf.Min(size.x + 48, 1700), size.y + 24);
+            Place();
+        }
+    }
+
+    void Place()
+    {
+        var top = Game.HighwayTopY();  // screen pixels from the bottom, or null when no song is on
+        var scale = canvas.scaleFactor > 0 ? canvas.scaleFactor : 1f;
+        var where = top is float t ? $"above the highway (y {t:F0} of {Screen.height})" : "top";
+        if (where != lastPlace) { lastPlace = where; Plugin.L.LogInfo($"Notifications placed: {where}"); }
+
+        if (top is float y && y / scale + 60f + panelRect.sizeDelta.y + 24 < Screen.height / scale)
+        {
+            panelRect.anchorMin = panelRect.anchorMax = new Vector2(0.5f, 0f);
+            panelRect.pivot = new Vector2(0.5f, 0f);
+            panelRect.anchoredPosition = new Vector2(0f, y / scale + 60f);
+        }
+        else
+        {
+            panelRect.anchorMin = panelRect.anchorMax = new Vector2(0.5f, 1f);
+            panelRect.pivot = new Vector2(0.5f, 1f);
+            panelRect.anchoredPosition = new Vector2(0f, -36f);
         }
     }
 
@@ -66,7 +98,7 @@ internal class Notifier
 
         var root = new GameObject("CloneHeroAP Notifications");
         UnityEngine.Object.DontDestroyOnLoad(root);
-        var canvas = root.AddComponent<Canvas>();
+        canvas = root.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 32000;
         var scaler = root.AddComponent<CanvasScaler>();
