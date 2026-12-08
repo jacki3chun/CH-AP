@@ -4,6 +4,7 @@
     Build Song List.bat         makes a YAML: pick songs and options in a window
     songs/                      optional: songs to list (it also finds Clone Hero's own song folders)
     README.txt
+    LICENSE.txt                 MIT, for this project
     files/clone_hero.apworld
     files/CloneHeroAP.dll
     files/BepInEx-...zip        bundled BepInEx (LGPL-2.1, license next to it)
@@ -108,6 +109,7 @@ def main() -> None:
     for bat in ("Clone Hero AP Setup.bat", "Build Song List.bat"):
         (OUT / bat).write_bytes(crlf((ROOT / "tools" / bat).read_text(encoding="utf-8")))
     (OUT / "README.txt").write_bytes(crlf(README))
+    (OUT / "LICENSE.txt").write_bytes(crlf((ROOT / "LICENSE").read_text(encoding="utf-8")))
     (OUT / "songs").mkdir(exist_ok=True)
     (OUT / "songs" / "Put songs here (optional).txt").write_bytes(crlf(SONGS_NOTE))
     shutil.copy2(DIST / "clone_hero.apworld", files)
