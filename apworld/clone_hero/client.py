@@ -271,6 +271,7 @@ class CloneHeroContext(CommonContext):
             asyncio.create_task(self.send_msgs([{"cmd": "Get",
                                                  "keys": [self.baseline_key, self.unlocks_key, self.tokens_key,
                                                           self.survived_key]}]))
+            self.refresh_tracker(rebuild=True)
         elif cmd == "ReceivedItems":
             self._on_items()
         elif cmd == "Retrieved":
@@ -799,6 +800,7 @@ class CloneHeroContext(CommonContext):
 
     async def poll(self) -> None:
         self.folders.step()
+        self.refresh_tracker()
 
         if self.slot and self.slot_data:
             self.mod.write_client_status(True, self.player_names.get(self.slot, ""), self._status_detail())
@@ -839,15 +841,18 @@ class CloneHeroContext(CommonContext):
             logger.info("Goal complete!")
             self.mod.notify("Goal complete!", "#ff9be0")
 
-    def run_gui(self) -> None:
-        from kvui import GameManager
+    def make_gui(self):
+        from . import gui
+        return gui.make_gui(super().make_gui())
 
-        class CloneHeroManager(GameManager):
-            logging_pairs = [("Client", "Archipelago")]
-            base_title = "Clone Hero Archipelago Client"
-
-        self.ui = CloneHeroManager(self)
-        self.ui_task = asyncio.create_task(self.ui.async_run(), name="UI")
+    def refresh_tracker(self, rebuild: bool = False) -> None:
+        ui = self.ui
+        if ui is None or not hasattr(ui, "tracker"):
+            return
+        try:
+            ui.build_tracker() if rebuild else ui.update_tracker()
+        except Exception as e:  # the panel must never break the client
+            logger.debug(f"Tracker panel: {e}", exc_info=True)
 
 
 async def game_loop(ctx: CloneHeroContext) -> None:
