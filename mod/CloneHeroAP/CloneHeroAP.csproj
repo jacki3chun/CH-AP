@@ -4,7 +4,7 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>CloneHeroAP</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <!-- A Clone Hero install with BepInEx 6 (IL2CPP) that has been started once, so BepInEx/interop exists -->
     <GameDir Condition="'$(GameDir)' == ''">..\..\lab\CloneHero</GameDir>
     <Interop>$(GameDir)\BepInEx\interop</Interop>

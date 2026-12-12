@@ -1,7 +1,6 @@
 using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
-using HarmonyLib;
 
 namespace CloneHeroAP;
 
@@ -13,7 +12,7 @@ namespace CloneHeroAP;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ap.clonehero";
-    public const string Version = "1.0.0";
+    public const string Version = "1.0.1";
 
     internal static BepInEx.Logging.ManualLogSource L;
     internal static BadgeCorner BadgeCorner = BadgeCorner.BottomLeft;
@@ -21,10 +20,12 @@ public class Plugin : BasePlugin
     public override void Load()
     {
         L = Log;
-        var harmony = new Harmony(Guid);
+        // Before the game reads its song cache (about when its first scene loads)
+        try { Folders.CleanUpAtStart(Bridge.ReadClientStatus()?.SongsDir); }
+        catch (Exception e) { Log.LogWarning($"Start-up clean-up: {e.Message}"); }
 
-        if (!Game.Hook(harmony))
-            Log.LogError("Couldn't find Clone Hero's song scanner: rescans won't work with this Clone Hero version.");
+        if (!Game.Init())
+            Log.LogError("Couldn't find Clone Hero's song scan: rescans won't work with this Clone Hero version.");
 
         BadgeCorner = Config.Bind("Display", "Badge", BadgeCorner.BottomLeft,
             "Where the small Archipelago label shows on screen (Hidden to turn it off).").Value;
@@ -37,47 +38,69 @@ public class Plugin : BasePlugin
 /// <summary>Everything that touches Clone Hero's own (obfuscated) code, found by type and signature.</summary>
 internal static class Game
 {
-    /// <summary>Clone Hero's song scanner, remembered the first time the game uses it (at startup).</summary>
-    internal static SongScan Scanner;
-    static MethodInfo scanMethod;
+    // Settings > General > Scan Songs runs SongScan's scan coroutine with fullScan = true. Which methods wrap it
+    // changes between versions (v1.1.0.6169 starts it without going through any SongScan method we can hook), but
+    // the coroutine itself is the same compiler-made class in every version: a nested IEnumerator with "__4__this"
+    // (the SongScan) and "fullScan". A rescan makes one of those and starts it on the game's SongScan, as the game does.
+    static readonly Type ScanRoutine = typeof(SongScan).GetNestedTypes()
+        .FirstOrDefault(t => t.GetProperty("fullScan")?.PropertyType == typeof(bool)
+                             && t.GetProperty("__4__this")?.PropertyType == typeof(SongScan)
+                             && t.GetConstructor(new[] { typeof(int) }) != null);
 
-    internal static bool Hook(Harmony harmony)
+    static SongScan scanner;
+    static float nextLookup;
+
+    internal static bool Init()
     {
-        // The scan coroutine: IEnumerator X(bool fullScan). Several methods share that signature; the game's own is
-        // the one Il2CppInterop doesn't flag as possibly dead (no _PDM_). Called with false at startup (load the
-        // cache) and true by Settings > General > Scan Songs.
-        var candidates = typeof(SongScan).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
-            .Where(m => m.ReturnType == typeof(Il2CppSystem.Collections.IEnumerator)
-                        && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(bool)
-                        && !m.Name.Contains("_PDM_"))
-            .ToList();
-
-        if (candidates.Count != 1)
-        {
-            Plugin.L.LogWarning($"Expected 1 scan method, found {candidates.Count}: {string.Join(", ", candidates.Select(m => m.Name))}");
-            if (candidates.Count == 0) return false;
-        }
-
-        scanMethod = candidates[0];
-        harmony.Patch(scanMethod, prefix: new HarmonyMethod(typeof(Game).GetMethod(nameof(OnScan), BindingFlags.Static | BindingFlags.NonPublic)));
-        Plugin.L.LogInfo($"Song scanner: SongScan.{scanMethod.Name}");
+        if (ScanRoutine == null) return false;
+        Plugin.L.LogInfo($"Song scan routine: SongScan/{ScanRoutine.Name}");
         return true;
     }
 
-    static void OnScan(SongScan __instance, bool __0)
+    /// <summary>Clone Hero's song scanner (its SongScan component), or null before the game made it.</summary>
+    internal static SongScan Scanner
     {
-        Scanner = __instance;
-        Plugin.L.LogInfo(__0 ? "Song scan started (full)" : "Song list loading");
+        get
+        {
+            if (scanner != null && !scanner.WasCollected) return scanner;
+            scanner = null;
+            if (UnityEngine.Time.unscaledTime < nextLookup) return null;
+            nextLookup = UnityEngine.Time.unscaledTime + 1f;
+            scanner = UnityEngine.Object.FindObjectOfType<SongScan>();
+            if (scanner != null) Plugin.L.LogInfo("Found the song scanner");
+            return scanner;
+        }
     }
 
-    internal static bool IsScanning => Scanner != null && Scanner.isScanning;
+    internal static bool IsScanning => Scanner is { } s && s.isScanning;
 
-    /// <summary>Starts a full song scan, like Settings > General > Scan Songs. False if it can't right now.</summary>
-    internal static bool Rescan(UnityEngine.MonoBehaviour host)
+    internal enum Blocker { None, NotReady, Scanning, InSong, SongList }
+
+    /// <summary>Whether a rescan can start now: never during a song, and not while the song list is on screen
+    /// (Quickplay), whose list would go stale under the player.</summary>
+    internal static Blocker ScanBlocked()
     {
-        if (Scanner == null || scanMethod == null || Scanner.isScanning) return false;
-        var routine = (Il2CppSystem.Collections.IEnumerator)scanMethod.Invoke(Scanner, new object[] { true });
-        host.StartCoroutine(routine);
+        var s = Scanner;
+        if (s == null || GlobalVariables.instance == null) return Blocker.NotReady;
+        if (s.isScanning) return Blocker.Scanning;
+        var gm = GameManager.field_Private_Static_GameManager_0;
+        if (gm != null && gm.gameObject.activeInHierarchy) return Blocker.InSong;
+        var list = s.songSelect;
+        if (list != null && list.gameObject.activeInHierarchy) return Blocker.SongList;
+        return Blocker.None;
+    }
+
+    /// <summary>Starts a full song scan, like Settings > General > Scan Songs. False if it can't right now (the game
+    /// hasn't made its scanner yet, or it's scanning already: its own startup load included).</summary>
+    internal static bool Rescan()
+    {
+        var s = Scanner;
+        if (s == null || ScanRoutine == null || s.isScanning) return false;
+
+        var routine = Activator.CreateInstance(ScanRoutine, 0);
+        ScanRoutine.GetProperty("__4__this")!.SetValue(routine, s);
+        ScanRoutine.GetProperty("fullScan")!.SetValue(routine, true);
+        s.StartCoroutine(((Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase)routine).Cast<Il2CppSystem.Collections.IEnumerator>());
         return true;
     }
 

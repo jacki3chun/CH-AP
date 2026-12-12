@@ -3,7 +3,8 @@
 Folder: %LOCALAPPDATA%/CloneHeroAP
 - inbox/*.json: commands for the mod, one per file (written to a .tmp and renamed, so the mod never reads half a file)
 - mod_status.json: written by the mod every 2 seconds while Clone Hero runs
-- client_status.json: written by the client every poll, for the mod's on-screen badge
+- client_status.json: written by the client every poll, for the mod's on-screen badge, with the Archipelago Songs
+  folder ("songs_dir") while a slot is being played: the mod shows the game only that folder (see Folders.cs)
 - outbox/*.json: events from the mod (a song failed, ...), one per file, same .tmp-then-rename; the client deletes
   them after reading
 """
@@ -66,13 +67,14 @@ class ModBridge:
         except OSError:
             return False
 
-    def write_client_status(self, connected: bool, slot: str = "", detail: str = "") -> None:
-        """Tells the mod whether the client is connected (shown in the game's corner). Works without the mod too."""
+    def write_client_status(self, connected: bool, slot: str = "", detail: str = "", songs_dir: str = "") -> None:
+        """Tells the mod whether the client is connected (shown in the game's corner), and which folder the game
+        should show ("" for the game's own). Works without the mod too."""
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self.dir / "client_status.json.tmp"
-            tmp.write_text(json.dumps({"time": time.time(), "connected": connected, "slot": slot, "detail": detail}),
-                           encoding="utf-8")
+            tmp.write_text(json.dumps({"time": time.time(), "connected": connected, "slot": slot, "detail": detail,
+                                       "songs_dir": songs_dir}), encoding="utf-8")
             tmp.replace(self.dir / "client_status.json")
         except OSError:
             pass

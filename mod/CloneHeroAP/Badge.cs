@@ -164,4 +164,5 @@ internal class ClientStatus
     public bool Connected;
     public string Slot;
     public string Detail;
+    public string SongsDir;  // the Archipelago Songs folder while you're playing a slot, else null
 }

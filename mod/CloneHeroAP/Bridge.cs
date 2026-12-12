@@ -10,16 +10,21 @@ namespace CloneHeroAP;
 ///   {"type": "trap" | "gift", "name": "hyperspeed", "seconds": 20, "source": "..."}, {"type": "death", "source": "..."}
 /// - outbox/*.json: events for the client, one per file (.tmp then renamed):
 ///   {"type": "song_end", "title": "Artist - Name", "failed": bool, "no_fail": bool, "accuracy": 0..100,
-///    "notes_hit": n, "total_notes": n, "time": unix seconds}
+///    "notes_hit": n, "total_notes": n, "time": unix seconds},
+///   {"type": "rescan_started"}, {"type": "rescan_done"}. Every event has "ap_mode": whether the game showed
+///   the Archipelago songs (see Folders).
 /// - mod_status.json: written every 2 seconds, so the client knows the mod is running.
-/// - client_status.json: written by the client every few seconds: {"time", "connected", "slot", "detail"}.
+/// - client_status.json: written by the client every few seconds:
+///   {"time", "connected", "slot", "detail", "songs_dir"}.
 /// </summary>
 public class Bridge : MonoBehaviour
 {
     public Bridge(IntPtr ptr) : base(ptr) { }
 
-    internal static readonly string Dir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CloneHeroAP");
+    // CLONEHEROAP_DIR: another mailbox, for tests (a lab copy of the game that mustn't talk to the real client)
+    internal static readonly string Dir = Environment.GetEnvironmentVariable("CLONEHEROAP_DIR") is { Length: > 0 } dir
+        ? dir
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CloneHeroAP");
     static readonly string Inbox = Path.Combine(Dir, "inbox");
     static readonly string Outbox = Path.Combine(Dir, "outbox");
     static readonly string StatusFile = Path.Combine(Dir, "mod_status.json");
@@ -27,7 +32,8 @@ public class Bridge : MonoBehaviour
     const int ClientStaleSeconds = 10;
 
     float nextPoll, nextStatus;
-    bool rescanPending, rescanRunning;
+    bool rescanPending, rescanRunning, askedForMenu;
+    internal static readonly Folders Folders = new();
     readonly Notifier notifier = new();
     Effects effects;
     Badge badge;
@@ -64,26 +70,55 @@ public class Bridge : MonoBehaviour
         {
             nextPoll = now + 0.5f;
             ReadInbox();
+            client = ReadClientStatus();
+            try { Folders.Want(client?.SongsDir); }
+            catch (Exception e) { Plugin.L.LogWarning($"Folders: {e.Message}"); }
         }
 
         if (rescanRunning && !Game.IsScanning)
         {
             rescanRunning = false;
-            notifier.Show("Song list updated", "#7fd17f");
+            Folders.ScanDone();
+            notifier.Show(Folders.Active ? "Song list updated" : "Showing your whole song library", "#7fd17f");
+            Plugin.L.LogInfo("Rescan done");
+            WriteEvent(new Dictionary<string, object> { ["type"] = "rescan_done" });
         }
 
-        if (rescanPending && Game.Rescan(this))
-        {
-            rescanPending = false;
-            rescanRunning = true;
-            Plugin.L.LogInfo("Rescanning songs for Archipelago");
-        }
+        if ((rescanPending || Folders.SwitchDue) && !rescanRunning)
+            StartScan();
 
         if (now >= nextStatus)
         {
             nextStatus = now + 2f;
             WriteStatus();
         }
+    }
+
+    /// <summary>Switches folders if due and rescans, once the game is in a safe place for it.</summary>
+    void StartScan()
+    {
+        var blocked = Game.ScanBlocked();
+        if (blocked == Game.Blocker.SongList)
+        {
+            if (!askedForMenu)
+            {
+                askedForMenu = true;
+                notifier.Show("Go back to the main menu to update your song list", "#ffd66b");
+                Plugin.L.LogInfo("Rescan waits for the main menu");
+            }
+            return;
+        }
+        if (blocked != Game.Blocker.None) return;  // scanning already, in a song, or the game isn't ready yet
+
+        try { Folders.Apply(); }
+        catch (Exception e) { Plugin.L.LogWarning($"Folders: {e.Message}"); }
+
+        if (!Game.Rescan()) return;
+        askedForMenu = false;
+        rescanPending = false;
+        rescanRunning = true;
+        Plugin.L.LogInfo(Folders.Active ? "Rescanning: Archipelago songs" : "Rescanning: your own songs");
+        WriteEvent(new Dictionary<string, object> { ["type"] = "rescan_started" });
     }
 
     void ReadInbox()
@@ -132,7 +167,7 @@ public class Bridge : MonoBehaviour
         }
     }
 
-    static ClientStatus ReadClientStatus()
+    internal static ClientStatus ReadClientStatus()
     {
         try
         {
@@ -146,6 +181,7 @@ public class Bridge : MonoBehaviour
                 Connected = root.TryGetProperty("connected", out var c) && c.GetBoolean(),
                 Slot = root.TryGetProperty("slot", out var s) ? s.GetString() : null,
                 Detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null,
+                SongsDir = root.TryGetProperty("songs_dir", out var sd) ? sd.GetString() : null,
             };
         }
         catch (Exception)
@@ -163,6 +199,7 @@ public class Bridge : MonoBehaviour
             ["pid"] = Environment.ProcessId,
             ["scanner_ready"] = Game.Scanner != null,
             ["scanning"] = Game.IsScanning,
+            ["ap_mode"] = Folders.Active,
         };
 
         try
@@ -180,6 +217,7 @@ public class Bridge : MonoBehaviour
         try
         {
             Directory.CreateDirectory(Outbox);
+            data["ap_mode"] = Folders.Active;
             var name = Path.Combine(Outbox, $"{DateTime.UtcNow.Ticks:D20}_{Guid.NewGuid():N}");
             File.WriteAllText(name + ".tmp", JsonSerializer.Serialize(data));
             File.Move(name + ".tmp", name + ".json");

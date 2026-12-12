@@ -1,9 +1,10 @@
 """Clone Hero Archipelago client.
 
-Works without the game mod: the client watches Clone Hero's scoredata.bin for results, and shows unlocked songs to the game by
-linking them into an "Archipelago Songs" folder (junctions: nothing is copied or moved). While connected, Clone
-Hero is switched to that folder (see folders.py); rescan songs in Clone Hero after each unlock. With the mod
-(modbridge.py), songs rescan by themselves, and traps, gifts and DeathLink work.
+The client watches Clone Hero's scoredata.bin for results, and links the unlocked songs into an "Archipelago Songs"
+folder (junctions: nothing is copied or moved). The mod (modbridge.py) shows the game only that folder while you
+play a slot, switching in the game's memory (settings.ini and your Songs folder are never changed), and rescans
+by itself; it also plays traps, gifts and DeathLink. AP mode lasts until /disconnect or the client closes: a
+dropped connection keeps it.
 """
 from __future__ import annotations
 
@@ -65,8 +66,11 @@ class CloneHeroCommandProcessor(ClientCommandProcessor):
         logger.info(f"Score data folder: {ctx.data_dir}")
         logger.info(f"Your song library: {', '.join(map(str, ctx.library_roots())) or '(none found)'}")
         logger.info(f"Unlocked songs go to: {ctx.ap_dir}")
-        logger.info(f"Clone Hero reads songs from: "
-                    f"{', '.join(map(str, library.read_song_dirs(ctx.settings_ini))) or '(default Songs folder)'}")
+        status = ctx.mod.status()
+        if status is None:
+            logger.info("Clone Hero shows: (the game or its mod isn't running)")
+        else:
+            logger.info(f"Clone Hero shows: {'only your unlocked songs' if status.get('ap_mode') else 'your whole library'}")
         return True
 
     def _cmd_library(self, *path: str) -> bool:
@@ -104,20 +108,11 @@ class CloneHeroCommandProcessor(ClientCommandProcessor):
         return self.ctx.use_clear_token(" ".join(song).strip())
 
     def _cmd_rescan(self) -> bool:
-        """Scan your song library again (after adding songs)."""
+        """Scan your song library again (after adding songs), and have Clone Hero rescan its song list."""
         self.ctx.rescan()
-        return True
-
-    def _cmd_use_ap_folder(self) -> bool:
-        """Switch Clone Hero to the Archipelago Songs folder now (done by itself when you connect)."""
-        self.ctx.folders.want(folders.AP)
-        self.ctx.folders.step()
-        return True
-
-    def _cmd_restore_folders(self) -> bool:
-        """Put back your own song folders now (done by itself when you disconnect or close the client)."""
-        self.ctx.folders.want(folders.LIBRARY)
-        self.ctx.folders.step()
+        self.ctx.game_rescan_due = True
+        if not self.ctx.mod.present:
+            logger.info("Clone Hero rescans once it's running with the mod.")
         return True
 
 
@@ -136,7 +131,17 @@ class CloneHeroContext(CommonContext):
         self.config: dict[str, Any] = self._load_config()
         self.mod = modbridge.ModBridge()
         self.mod_seen = False
-        self.folders = folders.FolderSwitcher(self.game_dir, self.ap_dir, logger.info, on_change=self._on_folders_changed)
+        # AP mode: the mod shows the game only the Archipelago Songs folder. On from connecting to a slot until
+        # /disconnect or closing the client (a dropped connection keeps it); the folder is only sent once its links
+        # are right (ap_ready), so the game never scans a half-made folder.
+        self.ap_mode = False
+        self.ap_ready = False
+        self.warned_no_mod = False
+        # Clone Hero should rescan once the Archipelago Songs folder is right: after connecting, when the mod (the
+        # game) starts, whichever comes second, and whenever songs are added or removed. Sent from poll().
+        self.game_rescan_due = False
+        self.folders = folders.LegacyFolders(self.game_dir, self.ap_dir, self.data_dir, logger.info,
+                                             on_change=self._on_folders_changed)
 
         self.slot_data: dict[str, Any] = {}
         self.rules = progress.Rules()
@@ -205,7 +210,7 @@ class CloneHeroContext(CommonContext):
             dirs = [d for d in library.read_song_dirs(self.settings_ini) if d.resolve() != ap]
             dirs = dirs or self.folders.saved_dirs()
 
-        songs = self.folders.default_songs_dir()
+        songs = self.folders.default_songs_dir()  # (hidden by an older client until that's undone)
         visible = self.folders.songs_dir.resolve()
         dirs = [songs if d.resolve() == visible else d for d in dirs]
 
@@ -256,8 +261,12 @@ class CloneHeroContext(CommonContext):
             self.snaps_loaded = False
             self.links_dirty = True
             self.items_notified = None  # the first ReceivedItems after connecting is everything so far: no popups
+            self.game_rescan_due = True  # the game's song cache may be from another session
             self.rescan()
-            self.folders.want(folders.AP)
+            if not self.ap_mode:
+                self.ap_mode = True
+                self.ap_ready = False
+                self.warned_no_mod = False
 
             if not self.rules.instrument_known:
                 logger.warning(f"The client doesn't know how Clone Hero records {self.rules.instrument} yet: "
@@ -391,12 +400,13 @@ class CloneHeroContext(CommonContext):
             logger.error(f"Can't use {self.ap_dir}: {e}")
             return
 
-        added = 0
+        added = removed = 0
 
         for name, path in existing.items():
             if name not in wanted:
                 try:
                     library.unlink_song(path)
+                    removed += 1
                 except OSError as e:
                     logger.warning(f"Couldn't remove {path}: {e}")
 
@@ -415,11 +425,20 @@ class CloneHeroContext(CommonContext):
                 except OSError as e:
                     logger.error(f"Couldn't add {song.title} to {self.ap_dir}: {e}")
 
-        if added:
-            if self.mod.rescan():
-                logger.info(f"Added {added} song(s) to {AP_FOLDER_NAME}: Clone Hero is rescanning.")
+        if added or removed:
+            self.game_rescan_due = True
+            change = ", ".join(t for t in (f"added {added}" if added else "", f"removed {removed}" if removed else "") if t)
+            if self.mod.present:
+                logger.info(f"{AP_FOLDER_NAME}: {change} song(s).")
             else:
-                logger.info(f"Added {added} song(s) to {AP_FOLDER_NAME}: rescan songs in Clone Hero to see them.")
+                logger.info(f"{AP_FOLDER_NAME}: {change} song(s). Rescan songs in Clone Hero to see them.")
+
+    def linked_count(self) -> int:
+        """Songs in the Archipelago Songs folder (what Clone Hero shows while switched)."""
+        try:
+            return sum(1 for _ in self.ap_dir.iterdir())
+        except OSError:
+            return 0
 
     @staticmethod
     def _link_name(prefix: str, song: library.LibrarySong) -> str:
@@ -429,20 +448,22 @@ class CloneHeroContext(CommonContext):
     # ---- Clone Hero's song folders ----
 
     async def disconnect(self, allow_autoreconnect: bool = False) -> None:
-        if not allow_autoreconnect:  # /disconnect, not a dropped connection
-            self.folders.want(folders.LIBRARY)
+        if not allow_autoreconnect and self.ap_mode:  # /disconnect, not a dropped connection
+            self.leave_ap_mode()
 
         await super().disconnect(allow_autoreconnect)
 
+    def leave_ap_mode(self) -> None:
+        self.ap_mode = False
+        self.ap_ready = False
+        self.mod.write_client_status(False)  # right away: the mod switches back without waiting for a poll
+
+        if self.mod.present:
+            logger.info("Clone Hero goes back to your whole song library.")
+
     async def shutdown(self) -> None:
+        self.ap_mode = False
         self.mod.write_client_status(False)
-        self.folders.want(folders.LIBRARY)
-
-        try:
-            self.folders.step()
-        except OSError as e:
-            logger.warning(f"Couldn't restore Clone Hero's song folders: {e}")
-
         await super().shutdown()
 
     # ---- Scores, checks and goal ----
@@ -716,8 +737,20 @@ class CloneHeroContext(CommonContext):
         now = time.time()
 
         for event in self.mod.events():
-            if event.get("type") == "song_end":
-                self.unconfirmed.append((now + playreport.REPORT_WAIT, event))
+            kind = event.get("type")
+            shown_ap = event.get("ap_mode", True)  # (mods before 1.0.1 don't say)
+            if kind == "song_end":
+                if shown_ap:
+                    self.unconfirmed.append((now + playreport.REPORT_WAIT, event))
+                else:
+                    logger.info(f"Played {event.get('title') or 'a song'} while Clone Hero showed your whole "
+                                f"library: it doesn't count.")
+            elif kind == "rescan_started":
+                logger.info("Clone Hero is rescanning its songs..." if shown_ap
+                            else "Clone Hero is rescanning your whole song library...")
+            elif kind == "rescan_done":
+                logger.info(f"Clone Hero's song list is updated: it shows your {self.linked_count()} unlocked song(s)."
+                            if shown_ap else "Clone Hero shows your whole song library again.")
 
         waiting = []
 
@@ -801,20 +834,27 @@ class CloneHeroContext(CommonContext):
     async def poll(self) -> None:
         self.folders.step()
         self.refresh_tracker()
+        songs_dir = str(self.ap_dir) if self.ap_mode and self.ap_ready else ""
 
         if self.slot and self.slot_data:
-            self.mod.write_client_status(True, self.player_names.get(self.slot, ""), self._status_detail())
+            self.mod.write_client_status(True, self.player_names.get(self.slot, ""), self._status_detail(), songs_dir)
         else:
-            self.mod.write_client_status(False)
+            self.mod.write_client_status(False, songs_dir=songs_dir)
+
+        if self.ap_mode and not self.mod.present and not self.warned_no_mod:
+            self.warned_no_mod = True
+            logger.info("Start Clone Hero (with the mod installed by \"Clone Hero AP Setup.bat\"): it then shows only "
+                        "your unlocked songs. Without the mod it shows your whole library.")
 
         if self.mod.present != self.mod_seen:
             self.mod_seen = not self.mod_seen
             logger.info("Clone Hero mod connected: songs will rescan by themselves." if self.mod_seen
                         else "Clone Hero mod disconnected (Clone Hero closed?).")
 
-            if self.mod_seen and self.slot:
-                self.mod.notify("Connected to Archipelago", "#7fd17f")
-                self.mod.rescan()  # songs may have unlocked while Clone Hero was closed
+            if self.mod_seen:
+                self.game_rescan_due = True  # the game loaded its song cache, which may be from another session
+                if self.slot:
+                    self.mod.notify("Connected to Archipelago", "#7fd17f")
 
         if not self.slot or not self.slot_data:
             return
@@ -824,6 +864,16 @@ class CloneHeroContext(CommonContext):
 
         if self.links_dirty:
             self.sync_links()
+
+        if self.ap_mode and not self.ap_ready and not self.links_dirty:
+            self.ap_ready = True  # the folder is right: the mod switches to it (and rescans) on its own
+            self.game_rescan_due = False
+
+        # One rescan once the folder is right; the mod holds it until the game's own startup load is done
+        # (the mod reports when the rescan starts and when it's done: see handle_mod_events)
+        if self.game_rescan_due and not self.links_dirty and self.mod.present:
+            self.game_rescan_due = False
+            self.mod.rescan()
 
         if not (self.baseline_loaded and self.snaps_loaded):
             return

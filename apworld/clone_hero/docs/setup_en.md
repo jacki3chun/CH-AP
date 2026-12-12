@@ -62,20 +62,20 @@ built-in ones: `fart.mp3` (or `fart1.wav`, `fart2.wav`... picked at random) for 
 Song. Quiet lead-ins are skipped. Restart Clone Hero after adding them.
 
 ## Playing
-1. Close Clone Hero. Open the Archipelago Launcher, start **Clone Hero Client** and connect to the room.
-2. The client switches Clone Hero to your Archipelago songs by itself: unlocked songs are linked (not copied) into
-   `Documents\Clone Hero\Archipelago Songs`, and since Clone Hero always reads `Documents\Clone Hero\Songs`, that
-   folder is renamed to `Songs (hidden by Archipelago)` while you play. Nothing is copied or deleted.
-3. Start Clone Hero and play. Each time songs unlock, rescan songs in Clone Hero (Settings > General > Scan Songs).
-4. Results are read from Clone Hero's score file when a song ends, and checks are sent automatically.
-5. `/disconnect` or closing the client puts everything back. If Clone Hero is still open then, it's put back as soon
-   as Clone Hero closes. A dropped connection changes nothing. If anything is interrupted, opening the client again
-   puts things back.
+1. Open the Archipelago Launcher, start **Clone Hero Client** and connect to the room. Start Clone Hero (with the
+   mod) before or after: either order works.
+2. Unlocked songs are linked (not copied) into `Documents\Clone Hero\Archipelago Songs`, and the mod shows Clone
+   Hero only that folder, rescanning by itself whenever songs unlock. It switches in the game's memory: your
+   `settings.ini` and `Songs` folder are never changed. Rescans never happen during a song; in Quickplay you're asked
+   to go back to the main menu first.
+3. Results are read from Clone Hero's score file when a song ends, and checks are sent automatically.
+4. `/disconnect` or closing the client brings your whole library back (right away if Clone Hero is open). A dropped
+   connection changes nothing. If Clone Hero closes or crashes while showing your Archipelago songs, its next start
+   (without the client) scans your whole library again.
 
 If the client doesn't find your songs, point it at their folder with `/library <folder>`.
 
-Client commands: `/songs` (which real song each slot is), `/missing`, `/goal`, `/clear`, `/folders`, `/library`, `/rescan`,
-`/use_ap_folder` and `/restore_folders` (do the switch by hand).
+Client commands: `/songs` (which real song each slot is), `/missing`, `/goal`, `/clear`, `/folders`, `/library`, `/rescan`.
 
 With **Existing Scores: ignore** (the default), the client remembers your scores the first time you connect. A song
 you've played before needs a new best on your instrument at the chosen difficulty for star, accuracy and full combo checks;

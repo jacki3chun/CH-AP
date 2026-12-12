@@ -8,6 +8,7 @@ __pycache__/
 # Clone Hero itself (closed source: never commit the game or anything generated from its code)
 lab/CloneHero/
 lab/CloneHeroFresh/
+lab/CloneHero6169/
 lab/tools/*.txt
 
 # BepInEx is downloaded into vendor/ (see tools/build_release.py); only its license is kept

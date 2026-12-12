@@ -1,5 +1,5 @@
-"""The tracker panel beside the client's log: the seed's rules, the goal, and a table of songs with one tile per check,
-lit up as checks are sent. Drawn with Kivy shapes only (no game art).
+"""The tracker panel beside the client's log: the seed's rules, the goal, and a table of songs: each song's full name,
+with one tile per check under it, lit up as checks are sent. Drawn with Kivy shapes only (no game art).
 
 Tap a song for what's left on it (and your best play so far) in the log. Locked songs are hidden unless you tap
 "Show locked". The table only rebuilds when the songs it shows change; otherwise tiles just change color.
@@ -152,6 +152,7 @@ def make_gui(base_class: type) -> type:
     from kivy.metrics import dp
     from kivy.uix.behaviors import ButtonBehavior
     from kivy.uix.label import Label
+    from kivy.uix.widget import Widget
     from kivymd.uix.boxlayout import MDBoxLayout
     from kivymd.uix.label import MDLabel
     from kivymd.uix.scrollview import MDScrollView
@@ -232,13 +233,14 @@ def make_gui(base_class: type) -> type:
             self.locked_toggle.bind(on_release=lambda _t: self.toggle_locked())
             panel.add_widget(line(section("Songs (tap: what's left)"), self.locked_toggle))
 
-            header = [note("Song", bold=True)]
+            # Check names over the tile columns; each song's tiles sit right-aligned under them
+            header = [Widget()]
             for check in rules.checks:
                 header.append(note(check_label(check, rules), bold=True, halign="center", size_hint_x=None,
                                    width=check_width))
             panel.add_widget(line(*header))
 
-            self.table = MDBoxLayout(orientation="vertical", size_hint_y=None, adaptive_height=True, spacing=dp(3))
+            self.table = MDBoxLayout(orientation="vertical", size_hint_y=None, adaptive_height=True, spacing=dp(8))
             panel.add_widget(self.table)
             self.locked_label = note()
             panel.add_widget(self.locked_label)
@@ -274,7 +276,12 @@ def make_gui(base_class: type) -> type:
                     title.bind(on_release=lambda _t, s=row.slot: self.show_details(s))
                     cells = {c: Tile("", size_hint_x=None, width=check_width) for c in row.done}
                     self.row_widgets[row.slot] = (title, cells)
-                    self.table.add_widget(line(title, *cells.values()))
+                    # The full name on its own line (titles of one artist all start the same), its checks under it
+                    song = MDBoxLayout(orientation="vertical", size_hint_y=None, adaptive_height=True, spacing=dp(2))
+                    song.add_widget(title)
+                    if cells:
+                        song.add_widget(line(Widget(), *cells.values()))
+                    self.table.add_widget(song)
 
             for row in rows:
                 title, cells = self.row_widgets[row.slot]
