@@ -12,7 +12,7 @@ function New-FakeSong([string]$Dir, [string]$Ini) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     [IO.File]::WriteAllText((Join-Path $Dir 'song.ini'), $Ini)
 }
-New-FakeSong "$here\songs\A" "[song]`nartist = Band`nname = Hit`ndiff_drums = 3"
+New-FakeSong "$here\songs\A" "[song]`nartist = Band`nname = Hit`ndiff_drums = 3`npro_drums = True`ndiff_bass = 1"
 New-FakeSong "$here\songs\B" "[song]`nartist = Band`nname = No Drums`ndiff_drums = -1"
 New-FakeSong "$here\songs\C" "[Song]`nartist = <color=red>Tagged</color>`nname = Song`n"
 New-FakeSong "$here\songs\D\deeper" "[song]`nartist = band`nname = HIT`ndiff_drums = 5"   # duplicate title
@@ -49,6 +49,10 @@ try {
     Check 'duplicate left out' ($lib.Stats.Duplicates -eq 1)
     Check 'drums level read' (($lib.Songs | Where-Object Title -eq 'Other - Place').Level -eq 6)
     Check 'unknown level is null' ($null -eq ($lib.Songs | Where-Object Title -eq 'Tagged - Song').Level)
+    Check 'instruments: letters' (($lib.Songs | Where-Object Title -eq 'Other - Place').Instruments -eq 'G D')
+    Check 'instruments: pro drums' (($lib.Songs | Where-Object Title -eq 'Band - Hit').Instruments -eq 'B PD')
+    Check 'instruments: unknown' (($lib.Songs | Where-Object Title -eq 'Tagged - Song').Instruments -eq '?')
+    Check 'instruments: levels in the tooltip' (($lib.Songs | Where-Object Title -eq 'Band - Hit').Detail -eq "Bass: level 1`nPro Drums: level 3")
     $guitar = Read-Library @("$root\Other") 'guitar'
     Check 'guitar: level from diff_guitar' (@($guitar.Songs).Count -eq 1 -and $guitar.Songs[0].Level -eq 2)
     $bass = Read-Library @("$root\Other") 'bass'

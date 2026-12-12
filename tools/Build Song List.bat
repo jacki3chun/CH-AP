@@ -25,82 +25,263 @@ $InstrumentNames = [ordered]@{
     guitar = 'Guitar'; bass = 'Bass'; rhythm = 'Rhythm'; coop = 'Guitar Coop'; keys = 'Keys'; drums = 'Drums'
     guitarghl = '6-Fret Guitar'; bassghl = '6-Fret Bass'; rhythmghl = '6-Fret Rhythm'; coopghl = '6-Fret Coop'
 }
+$InstrumentLegend = 'G Guitar, B Bass, R Rhythm, GC Guitar Coop, K Keys, D Drums, PD Pro Drums, 5D 5-Lane Drums, ' +
+    '6G 6B 6R 6C 6-Fret parts, ? not listed in the song''s song.ini. Point at a song to see its levels.'
 
-function Read-SongText([string]$Path) {
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
-        return [Text.Encoding]::Unicode.GetString($bytes).TrimStart([char]0xFEFF)
-    }
-    try {
-        return (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes).TrimStart([char]0xFEFF)
-    } catch {
-        return [Text.Encoding]::GetEncoding(1252).GetString($bytes)  # older charts are often Windows-1252
-    }
-}
+# The song scan is compiled C#: it lists song folders and reads song files in parallel, which is many times faster
+# than doing it in PowerShell (most of all on external drives). It reads every instrument at once, so changing the
+# instrument only filters what was read.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
-function Read-SongIni([string]$Path) {
-    $meta = @{}
-    $inSong = $true  # some files omit the section header
-    foreach ($raw in (Read-SongText $Path) -split "`r?`n") {
-        $line = $raw.Trim()
-        if (-not $line -or $line[0] -eq ';' -or $line[0] -eq '#') { continue }
-        if ($line.StartsWith('[') -and $line.EndsWith(']')) {
-            $inSong = $line.Substring(1, $line.Length - 2).Trim() -eq 'song'
-            continue
+namespace CloneHeroAP {
+    public static class SongListWin {
+        [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    }
+
+    // One song file as read from disk, with every instrument's level.
+    public class SongInfo {
+        public string Title, Key, Root, Instruments, Detail;
+        public Dictionary<string, string> Meta;
+
+        // The chart level from song.ini (key such as "diff_drums"): -1 = no chart, null = not listed.
+        public object Level(string iniKey) {
+            string raw; double value;
+            if (Meta.TryGetValue(iniKey, out raw) && double.TryParse(raw, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out value)) {
+                return (int)Math.Round(value, MidpointRounding.ToEven);
+            }
+            return null;
         }
-        $eq = $line.IndexOf('=')
-        if ($inSong -and $eq -gt 0) {
-            $key = $line.Substring(0, $eq).Trim().ToLowerInvariant()
-            if (-not $meta.ContainsKey($key)) { $meta[$key] = $line.Substring($eq + 1).Trim() }
+        public bool Flag(string key) {
+            string raw;
+            return Meta.TryGetValue(key, out raw) && (raw.Trim().Equals("true", StringComparison.OrdinalIgnoreCase) || raw.Trim() == "1");
         }
     }
-    return $meta
-}
 
-function Read-Sng([string]$Path) {
-    # SNGPKG: magic(6) version(u32) xorMask(16) metadataLength(u64) metadataCount(u64), then key/value pairs.
-    $meta = @{}
-    $reader = New-Object IO.BinaryReader([IO.File]::OpenRead($Path))
-    try {
-        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(6)) -ne 'SNGPKG') { throw 'not a .sng file' }
-        [void]$reader.ReadBytes(4 + 16 + 8)
-        $count = $reader.ReadUInt64()
-        for ($i = 0; $i -lt $count; $i++) {
-            $key = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($reader.ReadInt32())).Trim().ToLowerInvariant()
-            $value = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($reader.ReadInt32())).Trim()
-            if (-not $meta.ContainsKey($key)) { $meta[$key] = $value }
+    public class ScanResult {
+        public List<SongInfo> Songs = new List<SongInfo>();
+        public List<string> Problems = new List<string>();
+    }
+
+    // The songs one instrument can play: duplicates (same title) and songs without its chart left out.
+    public class SongRow {
+        public string Title, Key, Folder, Instruments, Detail;
+        public object Level;
+    }
+    public class Selection {
+        public List<SongRow> Songs = new List<SongRow>();
+        public int NoChart, Duplicates;
+    }
+
+    public static class SongScanner {
+        static int found, read;
+        public static int Found { get { return found; } }
+        public static int Read { get { return read; } }
+
+        static readonly ParallelOptions Options = new ParallelOptions { MaxDegreeOfParallelism = 8 };
+        static readonly Regex Tags = new Regex("<[^<>]*>"), Spaces = new Regex(@"\s+");
+
+        // Letter, name and song.ini key of each part, in the order the Instruments column lists them.
+        static readonly string[,] Parts = {
+            { "G", "Guitar", "diff_guitar" }, { "B", "Bass", "diff_bass" }, { "R", "Rhythm", "diff_rhythm" },
+            { "GC", "Guitar Coop", "diff_guitar_coop" }, { "K", "Keys", "diff_keys" }, { "D", "Drums", "diff_drums" },
+            { "6G", "6-Fret Guitar", "diff_guitarghl" }, { "6B", "6-Fret Bass", "diff_bassghl" },
+            { "6R", "6-Fret Rhythm", "diff_rhythm_ghl" }, { "6C", "6-Fret Coop", "diff_guitar_coop_ghl" },
+        };
+
+        public static Task<ScanResult> ScanAsync(string root) {
+            return Task.Factory.StartNew(() => Scan(root), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
-    } finally { $reader.Close() }
-    return $meta
-}
 
-function Get-CleanText($Text) {
-    if ($null -eq $Text) { return '' }
-    return (($Text -replace '<[^<>]*>', '') -replace '\s+', ' ').Trim()  # strip <color=...> style tags
-}
+        public static ScanResult Scan(string root) {
+            found = 0; read = 0;
+            List<string> files = FindSongFiles(root);
+            var songs = new SongInfo[files.Count];
+            var problems = new string[files.Count];
+            Parallel.For(0, files.Count, Options, i => {
+                try { songs[i] = ReadSong(files[i], root); }
+                catch (Exception e) { problems[i] = files[i] + ": " + e.Message; }
+                Interlocked.Increment(ref read);
+            });
+            var result = new ScanResult();
+            for (int i = 0; i < files.Count; i++) {
+                if (songs[i] != null) result.Songs.Add(songs[i]);
+                if (problems[i] != null) result.Problems.Add(problems[i]);
+            }
+            return result;
+        }
 
-function New-Song($Meta, [string]$Fallback) {
-    $artist = Get-CleanText $Meta['artist']
-    $name = Get-CleanText $Meta['name']
-    if (-not $name) {  # fall back on the "Artist - Name" folder/file naming convention
-        $parts = $Fallback -split ' - ', 2
-        if ($parts.Count -eq 2) {
-            if (-not $artist) { $artist = $parts[0].Trim() }
-            $name = $parts[1].Trim()
-        } else { $name = $Fallback.Trim() }
+        // song.ini and .sng files under root, in the order the old PowerShell scan gave them (a folder's files, then
+        // each subfolder in turn), so the same copy of a duplicate wins. Folders are listed a level at a time, each
+        // level in parallel; folders that can't be read are skipped.
+        public static List<string> FindSongFiles(string root) {
+            var listed = new Dictionary<string, KeyValuePair<List<string>, List<string>>>(StringComparer.OrdinalIgnoreCase);
+            var level = new List<string> { root };
+            for (int depth = 0; level.Count > 0 && depth < 64; depth++) {
+                var current = level;
+                var dirs = new List<string>[current.Count];
+                var hits = new List<string>[current.Count];
+                Parallel.For(0, current.Count, Options, i => {
+                    var d = new List<string>(); var h = new List<string>();
+                    try {
+                        foreach (FileSystemInfo entry in new DirectoryInfo(current[i]).EnumerateFileSystemInfos()) {
+                            if ((entry.Attributes & FileAttributes.Directory) != 0) d.Add(entry.FullName);
+                            else if (entry.Name.Equals("song.ini", StringComparison.OrdinalIgnoreCase) ||
+                                     entry.Extension.Equals(".sng", StringComparison.OrdinalIgnoreCase)) h.Add(entry.FullName);
+                        }
+                    } catch (Exception) { }
+                    dirs[i] = d; hits[i] = h;
+                    Interlocked.Add(ref found, h.Count);
+                });
+                level = new List<string>();
+                for (int i = 0; i < current.Count; i++) {
+                    if (listed.ContainsKey(current[i])) continue;  // a link back to a folder already listed
+                    listed[current[i]] = new KeyValuePair<List<string>, List<string>>(hits[i], dirs[i]);
+                    level.AddRange(dirs[i]);
+                }
+            }
+
+            var result = new List<string>();
+            var stack = new Stack<string>();
+            var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            stack.Push(root);
+            while (stack.Count > 0) {
+                string dir = stack.Pop();
+                KeyValuePair<List<string>, List<string>> entry;
+                if (!done.Add(dir) || !listed.TryGetValue(dir, out entry)) continue;
+                result.AddRange(entry.Key);
+                for (int i = entry.Value.Count - 1; i >= 0; i--) stack.Push(entry.Value[i]);
+            }
+            return result;
+        }
+
+        public static SongInfo ReadSong(string file, string root) {
+            Dictionary<string, string> meta; string fallback;
+            if (Path.GetFileName(file).Equals("song.ini", StringComparison.OrdinalIgnoreCase)) {
+                meta = ParseIni(ReadText(file));
+                fallback = Path.GetFileName(Path.GetDirectoryName(file));
+            } else {
+                meta = ReadSng(file);
+                fallback = Path.GetFileNameWithoutExtension(file);
+            }
+
+            string artist = Clean(Get(meta, "artist")), name = Clean(Get(meta, "name"));
+            if (name.Length == 0) {  // fall back on the "Artist - Name" folder/file naming convention
+                int dash = fallback.IndexOf(" - ", StringComparison.Ordinal);
+                if (dash >= 0) {
+                    if (artist.Length == 0) artist = fallback.Substring(0, dash).Trim();
+                    name = fallback.Substring(dash + 3).Trim();
+                } else name = fallback.Trim();
+            }
+            var song = new SongInfo { Meta = meta, Root = root };
+            song.Title = artist.Length > 0 ? artist + " - " + name : name;
+            song.Key = Spaces.Replace(song.Title, " ").Trim().ToLowerInvariant();
+            Describe(song);
+            return song;
+        }
+
+        // The Instruments column ("G B PD") and its tooltip (each part's level).
+        static void Describe(SongInfo song) {
+            var letters = new List<string>(); var lines = new List<string>();
+            for (int i = 0; i < Parts.GetLength(0); i++) {
+                object level = song.Level(Parts[i, 2]);
+                if (level == null || (int)level < 0) continue;
+                string letter = Parts[i, 0], name = Parts[i, 1];
+                if (letter == "D") {
+                    if (song.Flag("five_lane_drums")) { letter = "5D"; name = "5-Lane Drums"; }
+                    else if (song.Flag("pro_drums")) { letter = "PD"; name = "Pro Drums"; }
+                }
+                letters.Add(letter);
+                lines.Add(name + ": level " + level);
+            }
+            song.Instruments = letters.Count > 0 ? string.Join(" ", letters) : "?";
+            song.Detail = lines.Count > 0 ? string.Join("\n", lines) : "Its song.ini doesn't list its instruments.";
+        }
+
+        public static Selection Select(ScanResult[] parts, string iniKey) {
+            var selection = new Selection();
+            var seen = new HashSet<string>();
+            foreach (ScanResult part in parts) {
+                foreach (SongInfo s in part.Songs) {
+                    object level = s.Level(iniKey);
+                    if (level != null && (int)level < 0) { selection.NoChart++; continue; }
+                    if (!seen.Add(s.Key)) { selection.Duplicates++; continue; }
+                    selection.Songs.Add(new SongRow { Title = s.Title, Key = s.Key, Folder = s.Root, Level = level,
+                        Instruments = s.Instruments, Detail = s.Detail });
+                }
+            }
+            return selection;
+        }
+
+        static string Get(Dictionary<string, string> meta, string key) { string v; return meta.TryGetValue(key, out v) ? v : null; }
+
+        static string Clean(string text) {  // strip <color=...> style tags
+            if (text == null) return "";
+            return Spaces.Replace(Tags.Replace(text, ""), " ").Trim();
+        }
+
+        public static string ReadText(string file) {
+            byte[] bytes = File.ReadAllBytes(file);
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+            try { return new UTF8Encoding(false, true).GetString(bytes).TrimStart((char)0xFEFF); }
+            catch (DecoderFallbackException) { return Encoding.GetEncoding(1252).GetString(bytes); }  // older charts are often Windows-1252
+        }
+
+        public static Dictionary<string, string> ParseIni(string text) {
+            var meta = new Dictionary<string, string>();
+            bool inSong = true;  // some files omit the section header
+            foreach (string raw in text.Split('\n')) {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+                if (line[0] == '[' && line[line.Length - 1] == ']') {
+                    inSong = line.Substring(1, line.Length - 2).Trim().Equals("song", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (inSong && eq > 0) {
+                    string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                    if (!meta.ContainsKey(key)) meta[key] = line.Substring(eq + 1).Trim();
+                }
+            }
+            return meta;
+        }
+
+        // SNGPKG: magic(6) version(u32) xorMask(16) metadataLength(u64) metadataCount(u64), then key/value pairs.
+        public static Dictionary<string, string> ReadSng(string file) {
+            var meta = new Dictionary<string, string>();
+            using (var reader = new BinaryReader(File.OpenRead(file))) {
+                if (Encoding.ASCII.GetString(reader.ReadBytes(6)) != "SNGPKG") throw new InvalidDataException("not a .sng file");
+                reader.ReadBytes(4 + 16 + 8);
+                ulong count = reader.ReadUInt64();
+                if (count > 10000) throw new InvalidDataException("bad .sng header");
+                for (ulong i = 0; i < count; i++) {
+                    string key = Encoding.UTF8.GetString(ReadChunk(reader)).Trim().ToLowerInvariant();
+                    string value = Encoding.UTF8.GetString(ReadChunk(reader)).Trim();
+                    if (!meta.ContainsKey(key)) meta[key] = value;
+                }
+            }
+            return meta;
+        }
+
+        static byte[] ReadChunk(BinaryReader reader) {
+            int length = reader.ReadInt32();
+            if (length < 0 || length > 1 << 20) throw new InvalidDataException("bad .sng metadata");
+            return reader.ReadBytes(length);
+        }
     }
-    if ($artist) { $title = "$artist - $name" } else { $title = $name }
-    return [pscustomobject]@{ Title = $title; Meta = $Meta }
 }
+'@
 
-function Get-Intensity($Song, [string]$Instrument) {
-    $raw = $Song.Meta[$InstrumentKeys[$Instrument]]
-    $value = 0.0
-    if ($null -ne $raw -and [double]::TryParse($raw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$value)) {
-        return [int]$value
-    }
-    return $null  # unknown
-}
 
 $StateFile = Join-Path $env:LOCALAPPDATA 'CloneHeroAP\songlist.json'
 
@@ -288,32 +469,19 @@ function Get-StartFile {
     return $OutFile
 }
 
-# Every playable song under the folders: Title, Key, Level (the instrument's chart difficulty, $null if unknown) and
-# Folder. Songs without a chart for the instrument are left out, and so are duplicate titles (the first one wins).
+# Every playable song under the folders for one instrument: Title, Key, Level (the instrument's chart difficulty,
+# $null if unknown), Folder, Instruments and Detail (the Instruments tooltip). Songs without a chart for the instrument
+# are left out, and so are duplicate titles (the first one wins).
 function Read-Library($Roots, [string]$Instrument = 'drums') {
-    $songs = [ordered]@{}
-    $stats = @{ NoChart = 0; Duplicates = 0; Problems = New-Object System.Collections.ArrayList }
+    $parts = @(foreach ($root in $Roots) { [CloneHeroAP.SongScanner]::Scan([string]$root) })
+    return Select-Library $parts $Instrument
+}
 
-    foreach ($root in $Roots) {
-        foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue) {
-            try {
-                if ($file.Name -ieq 'song.ini') { $song = New-Song (Read-SongIni $file.FullName) $file.Directory.Name }
-                elseif ($file.Extension -ieq '.sng') { $song = New-Song (Read-Sng $file.FullName) $file.BaseName }
-                else { continue }
-            } catch {
-                [void]$stats.Problems.Add("$($file.FullName): $($_.Exception.Message)")
-                continue
-            }
-
-            $level = Get-Intensity $song $Instrument
-            if ($null -ne $level -and $level -lt 0) { $stats.NoChart++; continue }
-
-            $key = Get-SongKey $song.Title
-            if ($songs.Contains($key)) { $stats.Duplicates++; continue }
-            $songs[$key] = [pscustomobject]@{ Title = $song.Title; Key = $key; Level = $level; Folder = $root }
-        }
-    }
-    return @{ Songs = @($songs.Values); Stats = $stats }
+# The same from folder scans already made (one ScanResult per folder).
+function Select-Library($Parts, [string]$Instrument) {
+    $selection = [CloneHeroAP.SongScanner]::Select([CloneHeroAP.ScanResult[]]@($Parts), $InstrumentKeys[$Instrument])
+    $problems = @(foreach ($p in $Parts) { $p.Problems })
+    return @{ Songs = @($selection.Songs); Stats = @{ NoChart = $selection.NoChart; Duplicates = $selection.Duplicates; Problems = $problems } }
 }
 
 if ($env:CH_SONGLIST_NO_UI) { return }  # tests load the functions above without the window
@@ -324,10 +492,6 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 
 # Only the window should show: hide the console this runs in.
-Add-Type -Namespace CloneHeroAP -Name SongListWin -MemberDefinition @'
-[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
-[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-'@
 [void][CloneHeroAP.SongListWin]::ShowWindow([CloneHeroAP.SongListWin]::GetConsoleWindow(), 0)
 trap {
     [void][Windows.Forms.MessageBox]::Show("Something went wrong: $($_.Exception.Message)", 'Build Song List', 'OK', 'Error')
@@ -382,9 +546,13 @@ $countLabel.Anchor = 'Top,Left,Right'
 $table = New-Object Data.DataTable
 [void]$table.Columns.Add('Play', [bool])
 [void]$table.Columns.Add('Song', [string])
-[void]$table.Columns.Add('Level', [int])
+[void]$table.Columns.Add('Instruments', [string])
 [void]$table.Columns.Add('Folder', [string])
 [void]$table.Columns.Add('Key', [string])
+[void]$table.Columns.Add('Level', [int])      # the chosen instrument's level, for the level filter
+[void]$table.Columns.Add('Detail', [string])  # the Instruments tooltip
+[void]$table.Columns.Add('Picked', [bool])    # Play as it was at the last click on the Play header (its sort)
+$HiddenColumns = 'Key', 'Level', 'Detail', 'Picked'
 $view = New-Object Data.DataView($table)
 
 $grid = Add-Control $songGroup (New-Object Windows.Forms.DataGridView) 12 88 594 450
@@ -394,12 +562,19 @@ $grid.SelectionMode = 'FullRowSelect'; $grid.AutoSizeColumnsMode = 'Fill'; $grid
 $grid.DataSource = $view
 $grid.Add_DataBindingComplete({
     if (-not $grid.Columns['Key'].Visible) { return }
-    $grid.Columns['Key'].Visible = $false
-    foreach ($name in 'Song', 'Level', 'Folder') { $grid.Columns[$name].ReadOnly = $true }
-    $grid.Columns['Level'].HeaderText = $InstrumentNames[$script:Instrument]
-    $grid.Columns['Play'].SortMode = 'NotSortable'; $grid.Columns['Play'].ToolTipText = 'Click to tick or untick every shown song'
+    foreach ($name in $HiddenColumns) { $grid.Columns[$name].Visible = $false }
+    foreach ($name in 'Song', 'Instruments', 'Folder') { $grid.Columns[$name].ReadOnly = $true }
+    $grid.Columns['Play'].SortMode = 'Programmatic'
+    $grid.Columns['Play'].ToolTipText = 'Click to sort the ticked songs first (click again: last)'
+    $grid.Columns['Instruments'].ToolTipText = $InstrumentLegend
     $grid.Columns['Play'].FillWeight = 12; $grid.Columns['Song'].FillWeight = 100
-    $grid.Columns['Level'].FillWeight = 22; $grid.Columns['Folder'].FillWeight = 40
+    $grid.Columns['Instruments'].FillWeight = 26; $grid.Columns['Folder'].FillWeight = 40
+})
+$grid.Add_CellToolTipTextNeeded({
+    param($sender, $e)
+    if ($e.RowIndex -ge 0 -and $grid.Columns[$e.ColumnIndex].Name -eq 'Instruments') {
+        $e.ToolTipText = [string]$grid.Rows[$e.RowIndex].Cells['Detail'].Value
+    }
 })
 $grid.Add_CurrentCellDirtyStateChanged({ if ($grid.IsCurrentCellDirty) { [void]$grid.CommitEdit('Commit') } })
 $grid.Add_CellValueChanged({ Update-Count })
@@ -516,7 +691,15 @@ function Get-Folders {
     return $list
 }
 
+# The grid keeps the row with focus in an open edit: the table only sees its tick once that edit is ended.
+# Without this the top row (focused at start) could stay ticked in the saved list while showing unticked.
+function Complete-GridEdit {
+    [void]$grid.EndEdit()
+    $form.BindingContext.get_Item($view).EndCurrentEdit()  # get_Item: an index of $view would be unrolled
+}
+
 function Update-Count {
+    Complete-GridEdit
     $selected = [int]$table.Compute('Count(Song)', 'Play = true')
     $countLabel.Text = "$selected selected of $($table.Rows.Count) songs ($($view.Count) shown)"
 }
@@ -536,9 +719,42 @@ function Update-Filter {
 $search.Add_TextChanged({ Update-Filter })
 $minLevel.Add_ValueChanged({ Update-Filter })
 
-function Invoke-Scan {
+# Scans are kept per folder: ticking folders on and off or changing the instrument doesn't read the disk again.
+# The Scan button reads every ticked folder again.
+$script:Scans = @{}
+
+function Invoke-Scan([switch]$Again) {
+    Complete-GridEdit
     $roots = @(Get-Folders | Where-Object Checked | ForEach-Object Path)
     Save-Folders (Get-Folders)
+    if ($Again) { $script:Scans = @{} }
+
+    $todo = @($roots | Where-Object { -not $script:Scans.ContainsKey($_) })
+    if ($todo.Count) {
+        $busy = @($folderGroup, $songGroup, $saveButton, $saveAsButton)
+        foreach ($c in $busy) { $c.Enabled = $false }
+        $form.UseWaitCursor = $true
+        try {
+            foreach ($root in $todo) {
+                $task = [CloneHeroAP.SongScanner]::ScanAsync($root)
+                while (-not $task.Wait(100)) {
+                    $status.Text = "Scanning $root... $([CloneHeroAP.SongScanner]::Read) of $([CloneHeroAP.SongScanner]::Found) songs read."
+                    [Windows.Forms.Application]::DoEvents()
+                }
+                $script:Scans[$root] = $task.Result
+            }
+        } finally {
+            foreach ($c in $busy) { $c.Enabled = $true }
+            $form.UseWaitCursor = $false
+        }
+    }
+    Show-Library
+}
+
+# Fills the song table from the folder scans, for the chosen instrument.
+function Show-Library {
+    Complete-GridEdit
+    $roots = @(Get-Folders | Where-Object Checked | ForEach-Object Path)
 
     # Keep what's ticked now; on the first scan, what the saved YAML had (or everything, without one)
     $wanted = @{}
@@ -549,19 +765,17 @@ function Invoke-Scan {
     }
     $selectEverything = -not $table.Rows.Count -and -not ($previous -and $previous.Songs.Count)
 
-    $form.Cursor = 'WaitCursor'
-    $status.Text = 'Scanning...'
-    $form.Refresh()
-    try { $library = Read-Library $roots $script:Instrument } finally { $form.Cursor = 'Default' }
+    $library = Select-Library @($roots | Where-Object { $script:Scans.ContainsKey($_) } | ForEach-Object { $script:Scans[$_] }) $script:Instrument
 
     $table.BeginLoadData()
     $table.Rows.Clear()
     foreach ($s in $library.Songs) {
         $level = if ($null -eq $s.Level) { [DBNull]::Value } else { $s.Level }
-        [void]$table.Rows.Add(($selectEverything -or $wanted.ContainsKey($s.Key)), $s.Title, $level, $s.Folder, $s.Key)
+        [void]$table.Rows.Add(($selectEverything -or $wanted.ContainsKey($s.Key)), $s.Title, $s.Instruments, $s.Folder, $s.Key, $level, $s.Detail, $false)
     }
     $table.EndLoadData()
     $view.Sort = 'Song ASC'
+    if ($grid.Columns['Play']) { $grid.Columns['Play'].HeaderCell.SortGlyphDirection = 'None' }
 
     $found = @{}; foreach ($s in $library.Songs) { $found[$s.Key] = $true }
     $script:Missing = @($wanted.Keys | Where-Object { -not $found.ContainsKey($_) })
@@ -575,11 +789,10 @@ function Invoke-Scan {
     Update-Filter
 }
 
-$scanButton.Add_Click({ Invoke-Scan })
+$scanButton.Add_Click({ Invoke-Scan -Again })
 $instrumentBox.Add_SelectedIndexChanged({
     $script:Instrument = @($InstrumentNames.get_Keys())[$instrumentBox.SelectedIndex]
-    if ($grid.Columns['Level']) { $grid.Columns['Level'].HeaderText = $InstrumentNames[$script:Instrument] }
-    if ($script:Ready) { Invoke-Scan }
+    if ($script:Ready) { Show-Library }
 })
 $folderList.Add_ItemCheck({ $form.BeginInvoke([Action]{ Invoke-Scan }) | Out-Null })
 
@@ -598,28 +811,37 @@ $removeFolder.Add_Click({
 })
 
 function Set-ShownPlay([bool]$Value) {
-    [void]$grid.EndEdit()
+    Complete-GridEdit
     foreach ($r in @($view)) { $r['Play'] = $Value }
     Update-Count
 }
 $selectAll.Add_Click({ Set-ShownPlay $true })
 $selectNone.Add_Click({ Set-ShownPlay $false })
 
-# Clicking the Play column's header ticks every shown song, or unticks them if they're all ticked already
+# Clicking the Play header sorts the ticked songs first (again: last). The order is taken at the click, so songs don't
+# jump around while you tick them.
 $grid.Add_ColumnHeaderMouseClick({
     param($sender, $e)
-    if ($grid.Columns[$e.ColumnIndex].Name -ne 'Play') { return }
-    $allTicked = -not (@($view) | Where-Object { -not $_['Play'] })
-    Set-ShownPlay (-not $allTicked)
+    $play = $grid.Columns['Play'].HeaderCell
+    if ($grid.Columns[$e.ColumnIndex].Name -ne 'Play') { $play.SortGlyphDirection = 'None'; return }
+    Complete-GridEdit
+    $tickedFirst = $play.SortGlyphDirection -ne 'Descending'
+    $view.Sort = 'Song ASC'
+    foreach ($r in $table.Rows) { $r['Picked'] = $r['Play'] }
+    $view.Sort = if ($tickedFirst) { 'Picked DESC, Song ASC' } else { 'Picked ASC, Song ASC' }
+    foreach ($c in $grid.Columns) { $c.HeaderCell.SortGlyphDirection = 'None' }
+    $play.SortGlyphDirection = if ($tickedFirst) { 'Descending' } else { 'Ascending' }
 })
 
 $goalSongBox.Add_DropDown({
+    Complete-GridEdit
     $goalSongBox.Items.Clear()
     [void]$goalSongBox.Items.Add('')
     foreach ($r in $table.Select('Play = true', 'Song ASC')) { [void]$goalSongBox.Items.Add($r['Song']) }
 })
 
 function Save-PlayerFile([string]$Path) {
+    Complete-GridEdit
     $titles = @($table.Select('Play = true', 'Song ASC') | ForEach-Object { $_['Song'] })
     $problems = @()
     if (-not $slotBox.Text.Trim()) { $problems += 'Enter your player name: the name you will connect to the room with.' }
