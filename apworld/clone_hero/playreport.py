@@ -41,6 +41,10 @@ class Play:
     difficulty: int | None
     speed: int
     bot: bool
+    checksum: str = ""  # lowercase hex MD5 of the chart, as in scoredata.bin
+    score: int = 0
+    stars: int = 0
+    full_combo: bool = False
 
     @property
     def accuracy(self) -> int:
@@ -107,4 +111,8 @@ def check(event: dict, report: dict | None, written: float = 0.0) -> tuple[Play 
         difficulty=DIFFICULTY_NUMBERS.get(str(player.get("difficulty", ""))),
         speed=int(report.get("playback_speed", 100) or 100),
         bot=bool(player.get("is_bot")),
+        checksum=str(report.get("checksum") or "").lower(),
+        score=int(player.get("score", 0) or 0),
+        stars=int(player.get("stars", 0) or 0),
+        full_combo=bool(player.get("is_fc")),
     ), ""

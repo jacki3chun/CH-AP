@@ -22,11 +22,37 @@ CHART_NAMES = ("notes.chart", "notes.mid")
 class LibrarySong:
     title: str
     path: Path  # song folder, or the .sng file
-    checksums: set[str] = field(default_factory=set)
+    _checksums: set[str] | None = field(default=None, repr=False)
 
     @property
     def is_sng(self) -> bool:
         return self.path.is_file()
+
+    @property
+    def checksums(self) -> set[str]:
+        """MD5s of the song's charts (and of the whole .sng), worked out the first time they're needed: reading them
+        for a whole library is slow (a .sng is read in full), and only the seed's songs need them."""
+        if self._checksums is None:
+            self._checksums = song_checksums(self.path)
+        return self._checksums
+
+    @checksums.setter
+    def checksums(self, value: set[str]) -> None:
+        self._checksums = set(value)
+
+
+def song_checksums(path: Path) -> set[str]:
+    try:
+        if path.is_file():
+            data = path.read_bytes()
+            _meta, charts = read_sng(path, data)
+            return {hashlib.md5(c).hexdigest() for c in charts.values()} | {hashlib.md5(data).hexdigest()}
+
+        lower = {f.name.lower(): f for f in path.iterdir() if f.is_file()}
+        return {hashlib.md5(lower[c].read_bytes()).hexdigest() for c in CHART_NAMES if c in lower}
+    except (OSError, ValueError, struct.error) as e:
+        print(f"Couldn't read {path}: {e}", file=sys.stderr)
+        return set()
 
 
 def song_key(title: str) -> str:
@@ -85,9 +111,28 @@ def make_title(meta: dict[str, str], fallback: str) -> str:
     return f"{artist} - {name}" if artist else name
 
 
-def read_sng(path: Path) -> tuple[dict[str, str], dict[str, bytes]]:
+def read_sng_meta(path: Path) -> dict[str, str]:
+    """Only the metadata of a .sng package: it's at the start, so only that much of the file is read."""
+    with open(path, "rb") as f:
+        head = f.read(42)
+
+        if head[:6] != b"SNGPKG" or len(head) < 42:
+            raise ValueError("not a .sng file")
+
+        (length, _count) = struct.unpack_from("<QQ", head, 26)
+
+        if length > 16 * 1024 * 1024:
+            raise ValueError("metadata too large")
+
+        data = head + f.read(length)
+
+    meta, _charts = read_sng(path, data, charts=False)
+    return meta
+
+
+def read_sng(path: Path, data: bytes | None = None, charts: bool = True) -> tuple[dict[str, str], dict[str, bytes]]:
     """Metadata and chart files of a .sng package (SNGPKG). Unverified against Clone Hero's own checksums."""
-    data = path.read_bytes()
+    data = path.read_bytes() if data is None else data
 
     if data[:6] != b"SNGPKG":
         raise ValueError("not a .sng file")
@@ -106,9 +151,12 @@ def read_sng(path: Path) -> tuple[dict[str, str], dict[str, bytes]]:
         offset += 4 + vlen
         meta.setdefault(key.strip().lower(), value.strip())
 
+    if not charts:
+        return meta, {}
+
     _length, count = struct.unpack_from("<QQ", data, offset)
     offset += 16
-    charts: dict[str, bytes] = {}
+    files: dict[str, bytes] = {}
 
     for _ in range(count):
         nlen = data[offset]
@@ -118,14 +166,22 @@ def read_sng(path: Path) -> tuple[dict[str, str], dict[str, bytes]]:
         offset += 16
 
         if name.lower() in CHART_NAMES:
-            raw = data[start:start + size]
-            charts[name.lower()] = bytes(b ^ mask[i & 15] ^ (i & 0xFF) for i, b in enumerate(raw))
+            files[name.lower()] = unmask(data[start:start + size], mask)
 
-    return meta, charts
+    return meta, files
+
+
+def unmask(raw: bytes, mask: bytes) -> bytes:
+    """A .sng file's bytes: each one XORed with mask[i % 16] ^ (i % 256), which repeats every 256 bytes. Done on
+    whole numbers at a time (much faster than byte by byte in Python)."""
+    key = bytes(mask[i & 15] ^ (i & 0xFF) for i in range(256))
+    full = key * (len(raw) // 256 + 1)
+    return (int.from_bytes(raw, "little") ^ int.from_bytes(full[:len(raw)], "little")).to_bytes(len(raw), "little")
 
 
 def scan_library(roots: list[Path], skip: Path | None = None) -> dict[str, LibrarySong]:
-    """Every song under the roots, by song_key(title). The first one found wins on duplicate titles."""
+    """Every song under the roots, by song_key(title). The first one found wins on duplicate titles. Only titles are
+    read here: checksums when first asked for (LibrarySong.checksums)."""
     songs: dict[str, LibrarySong] = {}
     skip = skip.resolve() if skip else None
 
@@ -136,7 +192,7 @@ def scan_library(roots: list[Path], skip: Path | None = None) -> dict[str, Libra
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             here = Path(dirpath)
 
-            if skip and here.resolve() == skip:
+            if skip and here.name.lower() == skip.name.lower() and here.resolve() == skip:
                 dirnames.clear()
                 continue
 
@@ -146,20 +202,12 @@ def scan_library(roots: list[Path], skip: Path | None = None) -> dict[str, Libra
                 if "song.ini" in lower:
                     meta = parse_ini(read_text((here / lower["song.ini"]).read_bytes()))
                     song = LibrarySong(make_title(meta, here.name), here)
-
-                    for chart in CHART_NAMES:
-                        if chart in lower:
-                            song.checksums.add(hashlib.md5((here / lower[chart]).read_bytes()).hexdigest())
-
                     songs.setdefault(song_key(song.title), song)
 
                 for f in filenames:
                     if f.lower().endswith(".sng"):
                         path = here / f
-                        meta, charts = read_sng(path)
-                        song = LibrarySong(make_title(meta, path.stem), path)
-                        song.checksums |= {hashlib.md5(c).hexdigest() for c in charts.values()}
-                        song.checksums.add(hashlib.md5(path.read_bytes()).hexdigest())
+                        song = LibrarySong(make_title(read_sng_meta(path), path.stem), path)
                         songs.setdefault(song_key(song.title), song)
             except (OSError, ValueError, struct.error) as e:
                 print(f"Couldn't read {here}: {e}", file=sys.stderr)

@@ -1,9 +1,15 @@
 """Clone Hero Archipelago client.
 
-The client watches Clone Hero's scoredata.bin for results, and links the unlocked songs into an "Archipelago Songs"
+Results: with a mod from 1.0.2 (Clone Hero v1.1.0.6169) the client keeps the slot's own scores ("AP scores") on the
+server, from each song end the mod reports and the game's report confirms; the mod shows only those in the song list
+and keeps the game from saving its own score files meanwhile. With older mods it reads Clone Hero's scoredata.bin.
+
+The client links the seed's songs into an "Archipelago Songs"
 folder (junctions: nothing is copied or moved). The mod (modbridge.py) shows the game only that folder while you
 play a slot, switching in the game's memory (settings.ini and your Songs folder are never changed), and rescans
-by itself; it also plays traps, gifts and DeathLink. AP mode lasts until /disconnect or the client closes: a
+by itself; it also plays traps, gifts and DeathLink. Mods from 1.0.2 hide the locked songs in the game's memory, so
+every song of the seed is linked once and unlocking one needs no rescan; for older mods only the unlocked songs are
+linked. AP mode lasts until /disconnect or the client closes: a
 dropped connection keeps it.
 """
 from __future__ import annotations
@@ -148,6 +154,9 @@ class CloneHeroContext(CommonContext):
         self.songs: list[str] = []  # slot N is songs[N - 1]
         self.goal_song = ""
         self.library: dict[str, library.LibrarySong] = {}
+        self.library_ready = False  # read in the background (see rescan): links and checks wait for it
+        self.library_task: asyncio.Task | None = None
+        self.library_again = False
 
         self.scores: dict[str, SongScores] = {}
         self.scores_stamp: tuple[float, int] | None = None
@@ -157,11 +166,22 @@ class CloneHeroContext(CommonContext):
         # Scores of each song when it unlocked ("goal" for the goal song): earlier plays don't count
         self.unlock_snaps: dict[str, progress.Baseline] = {}
         self.snaps_loaded = False
+        # AP scores (see progress.ApScores): with a mod that shows them, the only scores that count. Kept on the
+        # server; plays made while it can't be reached are merged in when it can.
+        self.ap_scores_on = bool(self.config.get("mod_scores", False))
+        self.ap_store: progress.ApScores = {}
+        self.ap_store_loaded = False
+        self.ap_store_slot: tuple | None = None  # (seed, team, slot) the store belongs to
+        self.mod_scores: dict[str, list] | None = None  # the AP scores last sent to the mod (link name -> rows)
+        self.mod_visible: list[str] | None = None  # the song paths last sent to the mod to show
+        self.warned_missing: list[str] = []
 
         self.unlocked: set[int] = set()
         self.pieces = 0
         self.items_notified: int | None = None
         self.links_dirty = True
+        # Link every song of the seed (the mod hides the locked ones) or only the unlocked ones (mods before 1.0.2)
+        self.link_all = bool(self.config.get("mod_hides", False))
         self.goal_sent = False
 
         # Traps, gifts and DeathLink
@@ -173,6 +193,9 @@ class CloneHeroContext(CommonContext):
         self.survived: set[str] = set()
         # Song-end events from the mod waiting for the game's own report to confirm them: [(deadline, event)]
         self.unconfirmed: list[tuple[float, dict]] = []
+        # Song ends from while the server couldn't be reached (Clone Hero stays in AP mode then): looked at once
+        # connected again, against the game's report, which only has the last play
+        self.offline_ends: list[dict] = []
 
     # ---- Paths and config ----
 
@@ -232,6 +255,10 @@ class CloneHeroContext(CommonContext):
         return f"clone_hero_unlocks_{self.team}_{self.slot}"
 
     @property
+    def scores_key(self) -> str:
+        return f"clone_hero_scores_{self.team}_{self.slot}"
+
+    @property
     def survived_key(self) -> str:
         return f"clone_hero_survived_{self.team}_{self.slot}"
 
@@ -259,9 +286,15 @@ class CloneHeroContext(CommonContext):
             self.baseline_loaded = False
             self.unlock_snaps = {}
             self.snaps_loaded = False
+            self.ap_store_loaded = False
+            owner = (self.seed_name, self.team, self.slot)
+            if owner != self.ap_store_slot:  # another slot: its own scores (a reconnect keeps plays not yet saved)
+                self.ap_store_slot = owner
+                self.game_rescan_due = not self.link_all  # (switching folders) the game's cache may be from elsewhere
+                self.ap_store = {}
+                self.mod_scores = None
             self.links_dirty = True
             self.items_notified = None  # the first ReceivedItems after connecting is everything so far: no popups
-            self.game_rescan_due = True  # the game's song cache may be from another session
             self.rescan()
             if not self.ap_mode:
                 self.ap_mode = True
@@ -275,11 +308,13 @@ class CloneHeroContext(CommonContext):
             self.tokens_loaded = False
             self.survived = set()
             self.fails = 0
-            self.mod.clear_events()  # fails from before connecting don't count
+            # Fails from before connecting don't count; songs finished in AP mode while the server couldn't be
+            # reached do (recorded, never a DeathLink: see check_offline_ends)
+            self.offline_ends += [e for e in self.mod.events() if e.get("type") == "song_end" and e.get("ap_mode")]
             asyncio.create_task(self.update_death_link(bool(self.slot_data.get("death_link"))))
             asyncio.create_task(self.send_msgs([{"cmd": "Get",
                                                  "keys": [self.baseline_key, self.unlocks_key, self.tokens_key,
-                                                          self.survived_key]}]))
+                                                          self.survived_key, self.scores_key]}]))
             self.refresh_tracker(rebuild=True)
         elif cmd == "ReceivedItems":
             self._on_items()
@@ -298,10 +333,53 @@ class CloneHeroContext(CommonContext):
                 value = keys[self.survived_key]
                 self.survived |= {str(k) for k in value} if isinstance(value, dict) else set()
 
+            if self.scores_key in keys:
+                self._on_ap_store(keys[self.scores_key])
+
             if self.tokens_key in keys:
                 value = keys[self.tokens_key]
                 self.tokens_used = value if isinstance(value, int) else 0
                 self.tokens_loaded = True
+
+    def _on_ap_store(self, value: Any) -> None:
+        """The AP scores saved on the server, merged with plays recorded here that it doesn't have yet."""
+        server = value if isinstance(value, dict) else {}
+        missing = {}
+
+        for checksum, entry in self.ap_store.items():
+            merged = progress.merge_entries(server.get(checksum), entry)
+
+            if merged != server.get(checksum):
+                missing[checksum] = merged
+
+        self.ap_store = {**server, **missing}
+        self.ap_store_loaded = True
+
+        if missing:
+            asyncio.create_task(self.save_ap_scores(missing))
+
+    async def save_ap_scores(self, entries: dict[str, list]) -> None:
+        await self.send_msgs([{"cmd": "Set", "key": self.scores_key, "default": {}, "want_reply": False,
+                               "operations": [{"operation": "update", "value": entries}]}])
+
+    def ap_scores_for_mod(self) -> dict[str, list]:
+        """Song path -> score rows for the mod to show, for every song of the seed. A song without AP scores whose
+        star checks were sent anyway (before AP scores, or with a Clear Token) shows those stars."""
+        shown: dict[str, list] = {}
+        instrument = min(progress.INSTRUMENT_IDS.get(self.rules.instrument, {0}))
+
+        for slot, song in self.seed_songs(everything=True):
+            rows = [list(r) for c in song.checksums if c in self.ap_store for r in self.ap_store[c][1]]
+
+            if not rows and slot:
+                stars = max((n for n in ids.CHECK_STARS.values()
+                             if ids.LOCATION_TABLE[ids.song_location(slot, n)] in self.checked_locations), default=0)
+                if stars:
+                    rows = [progress.play_row(instrument, self.rules.difficulty, 0, False, 100, stars, 0)]
+
+            shown[str(song.path)] = rows
+
+        return shown
 
     def _on_baseline(self, value: Any) -> None:
         if isinstance(value, dict):
@@ -323,7 +401,7 @@ class CloneHeroContext(CommonContext):
             "operations": [{"operation": "default", "value": None}],
         }]))
 
-        if self.rules.ignore_existing:
+        if self.rules.ignore_existing and not self.ap_scores_on:  # (AP scores: earlier scores never count anyway)
             logger.info("Saved your current scores: songs you've played before need a new best to send checks.")
 
     def _on_items(self) -> None:
@@ -360,10 +438,45 @@ class CloneHeroContext(CommonContext):
         return self.library.get(library.song_key(title)) if title else None
 
     def rescan(self) -> None:
-        roots = self.library_roots()
-        self.library = library.scan_library(roots, skip=self.ap_dir)
+        """Reads the song library again, in the background (a big library takes a while; the window stays usable).
+        Links and checks wait for it (library_ready)."""
+        if self.library_task and not self.library_task.done():
+            self.library_again = True  # asked again meanwhile: once more when this one ends
+            return
+
+        self.library_ready = False
+        self.library_task = asyncio.create_task(self._read_library())
+
+    async def _read_library(self) -> None:
+        while True:
+            self.library_again = False
+            roots = self.library_roots()
+            titles = self.songs + ([self.goal_song] if self.goal_song else [])
+            logger.info("Reading your song library (with thousands of songs this can take a minute)...")
+            started = time.monotonic()
+
+            def read() -> dict[str, library.LibrarySong]:
+                songs = library.scan_library(roots, skip=self.ap_dir)
+                for title in titles:  # the seed's songs need their checksums: worked out here, not in the loop
+                    song = songs.get(library.song_key(title))
+                    if song:
+                        _ = song.checksums
+                return songs
+
+            try:
+                found = await asyncio.to_thread(read)
+            except Exception as e:  # keep the old library rather than none
+                logger.error(f"Couldn't read your song library: {e}")
+                found = self.library
+
+            if not self.library_again:
+                break
+
+        self.library = found
+        self.library_ready = True
         self.links_dirty = True
-        logger.info(f"Found {len(self.library)} songs in {', '.join(map(str, roots))}.")
+        logger.info(f"Found {len(self.library)} songs in {', '.join(map(str, roots))} "
+                    f"({time.monotonic() - started:.0f} s).")
 
         if self.songs:
             missing = [t for t in self.songs + ([self.goal_song] if self.goal_song else []) if not self.find_song(t)]
@@ -375,23 +488,44 @@ class CloneHeroContext(CommonContext):
     def goal_unlocked(self) -> bool:
         return bool(self.goal_song) and self.pieces >= self.rules.pieces_required
 
-    def sync_links(self) -> None:
-        """Makes the Archipelago Songs folder hold exactly the unlocked songs."""
-        self.links_dirty = False
-        wanted: dict[str, library.LibrarySong] = {}
-        shown = range(1, len(self.songs) + 1) if self.rules.songs_visible else self.unlocked
+    def seed_songs(self, everything: bool) -> list[tuple[int, library.LibrarySong]]:
+        """(slot, song) for the songs that show in Clone Hero (unlocked, or all with songs_visible), or with
+        everything, every song of the seed; slot 0 is the goal song. Songs not in the library are left out."""
+        found = []
+        shown = range(1, len(self.songs) + 1) if everything or self.rules.songs_visible else sorted(self.unlocked)
 
         for slot in shown:
             song = self.find_song(self.song_title(slot))
 
             if song:
-                wanted[self._link_name(f"{slot:03d}", song)] = song
+                found.append((slot, song))
 
-        if self.goal_song and (self.goal_unlocked() or self.rules.songs_visible):
+        if self.goal_song and (everything or self.goal_unlocked() or self.rules.songs_visible):
             song = self.find_song(self.goal_song)
 
             if song:
-                wanted[self._link_name("Goal", song)] = song
+                found.append((0, song))
+
+        return found
+
+    def visible_paths(self) -> list[str]:
+        """Paths of the songs the mod should show (it hides every other song)."""
+        return sorted({str(song.path) for _, song in self.seed_songs(everything=False)})
+
+    def seed_links(self) -> dict[str, library.LibrarySong]:
+        """Link name -> song for the Archipelago Songs folder (only with mods that can't hide songs): the songs that
+        show in Clone Hero."""
+        return {self._link_name("Goal" if slot == 0 else f"{slot:03d}", song): song
+                for slot, song in self.seed_songs(everything=False)}
+
+    def sync_links(self) -> None:
+        """Makes the Archipelago Songs folder hold exactly the songs to show, for mods that can't hide songs. With
+        one that can, the game keeps its own song folders and the folder is emptied (links from earlier versions)."""
+        self.links_dirty = False
+        wanted = {} if self.link_all else self.seed_links()
+
+        if self.link_all and not self.ap_dir.exists():
+            return
 
         try:
             self.ap_dir.mkdir(parents=True, exist_ok=True)
@@ -425,6 +559,11 @@ class CloneHeroContext(CommonContext):
                 except OSError as e:
                     logger.error(f"Couldn't add {song.title} to {self.ap_dir}: {e}")
 
+        if self.link_all:
+            if removed:
+                logger.info(f"Removed the {removed} song link(s) from {self.ap_dir}: it isn't needed anymore.")
+            return
+
         if added or removed:
             self.game_rescan_due = True
             change = ", ".join(t for t in (f"added {added}" if added else "", f"removed {removed}" if removed else "") if t)
@@ -434,7 +573,7 @@ class CloneHeroContext(CommonContext):
                 logger.info(f"{AP_FOLDER_NAME}: {change} song(s). Rescan songs in Clone Hero to see them.")
 
     def linked_count(self) -> int:
-        """Songs in the Archipelago Songs folder (what Clone Hero shows while switched)."""
+        """Songs in the Archipelago Songs folder (what Clone Hero scans while switched)."""
         try:
             return sum(1 for _ in self.ap_dir.iterdir())
         except OSError:
@@ -500,7 +639,9 @@ class CloneHeroContext(CommonContext):
         song = self.find_song(title)
         result = progress.SongResult()
 
-        if song:
+        if song and self.ap_scores_on:  # only plays made in this slot are in there: they all count
+            result = progress.song_result(song.checksums, self.scores, None, self.rules, None)
+        elif song:
             result = progress.song_result(song.checksums, self.scores, self.baseline, self.rules,
                                           self.unlock_snaps.get(snap_key))
 
@@ -749,8 +890,24 @@ class CloneHeroContext(CommonContext):
                 logger.info("Clone Hero is rescanning its songs..." if shown_ap
                             else "Clone Hero is rescanning your whole song library...")
             elif kind == "rescan_done":
-                logger.info(f"Clone Hero's song list is updated: it shows your {self.linked_count()} unlocked song(s)."
-                            if shown_ap else "Clone Hero shows your whole song library again.")
+                if not shown_ap:
+                    logger.info("Clone Hero shows your whole song library again.")
+                elif self.link_all:
+                    logger.info("Clone Hero's song list is updated.")
+                else:
+                    logger.info(f"Clone Hero's song list is updated: it shows your {self.linked_count()} unlocked "
+                                f"song(s).")
+            elif kind == "songs_shown" and shown_ap:
+                logger.info(f"Clone Hero shows {event.get('shown', 0)} of your songs and hides "
+                            f"{event.get('hidden', 0)} (the rest of your library and the locked ones).")
+                missing = [str(m) for m in event.get("missing") or []]
+
+                if missing and missing != self.warned_missing:
+                    self.warned_missing = missing
+                    logger.warning(f"Clone Hero doesn't have {len(missing)} of your unlocked song(s): "
+                                   f"{', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}. It only has songs in "
+                                   f"its own song folders (Settings > General > Song Folders): add their folder there "
+                                   f"and use Scan Songs, or /rescan here.")
 
         waiting = []
 
@@ -771,8 +928,29 @@ class CloneHeroContext(CommonContext):
 
         self.unconfirmed = waiting
 
-    async def song_ended(self, play: playreport.Play) -> None:
-        """A play the mod and the game agree on."""
+    async def check_offline_ends(self) -> None:
+        """Songs finished while the server couldn't be reached. The game's report (scorestats.json) only has the
+        last play, so only the last of them can be confirmed; the others are lost."""
+        ends, self.offline_ends = self.offline_ends, []
+        found = playreport.read_report(self.game_dir / playreport.REPORT_FILE)
+        report, written = found if found else (None, 0.0)
+        play, why = playreport.check(ends[-1], report, written)
+
+        if play:
+            logger.info(f"While the server couldn't be reached you finished {play.title}:")
+            await self.song_ended(play, offline=True)
+        else:
+            logger.warning(f"Couldn't confirm how {ends[-1].get('title') or 'a song'} went while the server couldn't "
+                           f"be reached ({why}): it doesn't count.")
+
+        if len(ends) > 1:
+            titles = ", ".join(str(e.get("title") or "?") for e in ends[:-1])
+            logger.warning(f"Also played while the server couldn't be reached, but the game only reports its last "
+                           f"song, so these don't count: {titles}.")
+
+    async def song_ended(self, play: playreport.Play, offline: bool = False) -> None:
+        """A play the mod and the game agree on. offline: finished while the server couldn't be reached (recorded,
+        but never a DeathLink: that moment has passed)."""
         minimum = self.rules.clear_min_accuracy
         counts = f"{play.notes_hit}/{play.total_notes} notes, {play.accuracy}%"
 
@@ -781,18 +959,25 @@ class CloneHeroContext(CommonContext):
             return
 
         if play.failed:
-            await self.song_failed(play.title or "a song")
+            if offline:
+                logger.info(f"You failed {play.title} ({counts}): no DeathLink, it was while the server couldn't be reached.")
+            else:
+                await self.song_failed(play.title or "a song")
             return
 
         key = self.slot_key_for(play.title)
         counts_here = key is not None and self.rules.qualifies_play(play.instrument, play.difficulty, play.speed)
 
+        if key is not None and self.ap_scores_on:
+            await self.record_ap_play(play)
+
         if not counts_here:
             logger.info(f"Finished {play.title} ({counts}): not one of your unlocked songs with your settings.")
         elif play.no_fail and play.accuracy < minimum:
             logger.info(f"Finished {play.title} with No Fail on ({counts}, under {minimum}%): that's a fail.")
-            self.mod.notify(f"{play.accuracy}% with No Fail: under {minimum}%, that's a fail", "#ffb36b")
-            await self.song_failed(play.title)
+            if not offline:
+                self.mod.notify(f"{play.accuracy}% with No Fail: under {minimum}%, that's a fail", "#ffb36b")
+                await self.song_failed(play.title)
         elif play.no_fail:
             logger.info(f"Finished {play.title} with No Fail on ({counts}).")
         elif key not in self.survived:
@@ -800,6 +985,19 @@ class CloneHeroContext(CommonContext):
             await self.send_msgs([{"cmd": "Set", "key": self.survived_key, "default": {}, "want_reply": False,
                                    "operations": [{"operation": "update", "value": {key: True}}]}])
             logger.info(f"Survived {play.title} without No Fail ({counts}): cleared.")
+
+    async def record_ap_play(self, play: playreport.Play) -> None:
+        """Keeps a finished play of a seed song in the AP scores (the game doesn't save it: see the mod's ApScores)."""
+        if not play.checksum or play.instrument is None or play.difficulty is None:
+            logger.debug(f"Play of {play.title} not recorded: the game's report lacks its chart or instrument")
+            return
+
+        row = progress.play_row(play.instrument, play.difficulty, play.accuracy, play.full_combo, play.speed,
+                                play.stars, play.score)
+        entry = progress.record_play(self.ap_store.get(play.checksum), row)
+        self.ap_store[play.checksum] = entry
+        self.scores = progress.ap_song_scores(self.ap_store)
+        await self.save_ap_scores({play.checksum: entry})
 
     async def song_failed(self, song: str) -> None:
         """DeathLink for a failed song (after the forgiven fails)."""
@@ -834,12 +1032,46 @@ class CloneHeroContext(CommonContext):
     async def poll(self) -> None:
         self.folders.step()
         self.refresh_tracker()
-        songs_dir = str(self.ap_dir) if self.ap_mode and self.ap_ready else ""
+        hides = self.mod.can_hide()
+
+        if hides is not None and hides != self.link_all:  # a newer (or older) mod: link the songs it needs
+            self.link_all = hides
+            self.config["mod_hides"] = hides
+            self.save_config()
+            self.links_dirty = True
+
+        shows_scores = self.mod.can_show_scores()
+
+        if shows_scores is not None and shows_scores != self.ap_scores_on:
+            self.ap_scores_on = shows_scores
+            self.config["mod_scores"] = shows_scores
+            self.save_config()
+            self.scores_stamp = None  # read scoredata.bin again if going back to it
+
+        in_ap = self.ap_mode and self.ap_ready
+        # A mod that hides songs gets the paths of the songs to show (the game keeps its own folders); an older one
+        # is switched to the Archipelago Songs folder
+        songs_dir = str(self.ap_dir) if in_ap and not self.link_all else ""
+        # (while the library is being read again, the last list sent stays: an empty library would hide every song)
+        if not (in_ap and self.link_all):
+            self.mod_visible = None
+        elif self.library_ready:
+            self.mod_visible = self.visible_paths()
+        visible = self.mod_visible
+        # The AP scores the game shows. While the server can't be reached (or its copy isn't loaded yet after
+        # reconnecting) the last ones sent stay: without them the mod would put the game's own scores back and let
+        # it save again in the middle of the slot.
+        if in_ap and self.ap_scores_on and self.slot and self.ap_store_loaded and self.library_ready:
+            self.mod_scores = self.ap_scores_for_mod()
+        elif not (in_ap and self.ap_scores_on):
+            self.mod_scores = None
+        ap_scores = self.mod_scores
 
         if self.slot and self.slot_data:
-            self.mod.write_client_status(True, self.player_names.get(self.slot, ""), self._status_detail(), songs_dir)
+            self.mod.write_client_status(True, self.player_names.get(self.slot, ""), self._status_detail(), songs_dir,
+                                         visible, ap_scores)
         else:
-            self.mod.write_client_status(False, songs_dir=songs_dir)
+            self.mod.write_client_status(False, songs_dir=songs_dir, songs=visible, scores=ap_scores)
 
         if self.ap_mode and not self.mod.present and not self.warned_no_mod:
             self.warned_no_mod = True
@@ -852,7 +1084,7 @@ class CloneHeroContext(CommonContext):
                         else "Clone Hero mod disconnected (Clone Hero closed?).")
 
             if self.mod_seen:
-                self.game_rescan_due = True  # the game loaded its song cache, which may be from another session
+                self.game_rescan_due = not self.link_all  # (switching folders) the cache may be from another session
                 if self.slot:
                     self.mod.notify("Connected to Archipelago", "#7fd17f")
 
@@ -862,11 +1094,15 @@ class CloneHeroContext(CommonContext):
         self.send_effects()
         await self.handle_mod_events()
 
+        if not self.library_ready:
+            return  # still reading the library: links made now would leave out every song
+
         if self.links_dirty:
             self.sync_links()
 
-        if self.ap_mode and not self.ap_ready and not self.links_dirty:
-            self.ap_ready = True  # the folder is right: the mod switches to it (and rescans) on its own
+        # (with AP scores, not before they're loaded: the game would show and save its own scores meanwhile)
+        if self.ap_mode and not self.ap_ready and not self.links_dirty and (self.ap_store_loaded or not self.ap_scores_on):
+            self.ap_ready = True  # the songs are known: the mod hides the others (or switches to the folder)
             self.game_rescan_due = False
 
         # One rescan once the folder is right; the mod holds it until the game's own startup load is done
@@ -875,11 +1111,20 @@ class CloneHeroContext(CommonContext):
             self.game_rescan_due = False
             self.mod.rescan()
 
-        if not (self.baseline_loaded and self.snaps_loaded):
-            return
+        if self.ap_scores_on:
+            if not self.ap_store_loaded:
+                return
+            if self.offline_ends:
+                await self.check_offline_ends()
+            self.scores = progress.ap_song_scores(self.ap_store)
+        else:
+            if not (self.baseline_loaded and self.snaps_loaded):
+                return
+            if self.offline_ends:
+                await self.check_offline_ends()  # (the score itself is in scoredata.bin: this only clears)
+            self._read_scores()
+            await self.take_unlock_snapshots()
 
-        self._read_scores()
-        await self.take_unlock_snapshots()
         new = self.completed_locations() - self.checked_locations
 
         if new:

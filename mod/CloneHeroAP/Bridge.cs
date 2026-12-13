@@ -11,15 +11,21 @@ namespace CloneHeroAP;
 /// - outbox/*.json: events for the client, one per file (.tmp then renamed):
 ///   {"type": "song_end", "title": "Artist - Name", "failed": bool, "no_fail": bool, "accuracy": 0..100,
 ///    "notes_hit": n, "total_notes": n, "time": unix seconds},
-///   {"type": "rescan_started"}, {"type": "rescan_done"}. Every event has "ap_mode": whether the game showed
-///   the Archipelago songs (see Folders).
+///   {"type": "rescan_started"}, {"type": "rescan_done"}, {"type": "songs_shown", "shown": n, "hidden": n, "missing": [paths]} (see Hider).
+///   Every event has "ap_mode": whether the game showed the Archipelago songs (see Folders).
 /// - mod_status.json: written every 2 seconds, so the client knows the mod is running.
 /// - client_status.json: written by the client every few seconds:
-///   {"time", "connected", "slot", "detail", "songs_dir"}.
+///   {"time", "connected", "slot", "detail",
+///    "songs": [paths of the songs to show: song folders and .sng files] (AP mode, see Hider),
+///    "scores": {song path: [[instrument, difficulty, accuracy, full_combo, speed, stars, modifiers, score], ...]}
+///      (every song of the seed: what the song list shows in AP mode, see ApScores),
+///    "songs_dir": a folder to switch the game to instead (clients for mods that can't hide, see Folders)}.
 /// </summary>
 public class Bridge : MonoBehaviour
 {
-    public Bridge(IntPtr ptr) : base(ptr) { }
+    public Bridge(IntPtr ptr) : base(ptr) { Instance = this; }
+
+    static Bridge Instance;
 
     // CLONEHEROAP_DIR: another mailbox, for tests (a lab copy of the game that mustn't talk to the real client)
     internal static readonly string Dir = Environment.GetEnvironmentVariable("CLONEHEROAP_DIR") is { Length: > 0 } dir
@@ -34,6 +40,7 @@ public class Bridge : MonoBehaviour
     float nextPoll, nextStatus;
     bool rescanPending, rescanRunning, askedForMenu;
     internal static readonly Folders Folders = new();
+    readonly Hider hider = new();
     readonly Notifier notifier = new();
     Effects effects;
     Badge badge;
@@ -73,7 +80,16 @@ public class Bridge : MonoBehaviour
             client = ReadClientStatus();
             try { Folders.Want(client?.SongsDir); }
             catch (Exception e) { Plugin.L.LogWarning($"Folders: {e.Message}"); }
+            var songs = client?.Songs;  // AP mode by hiding (null: not AP mode, or an older client switching folders)
+            hider.Want(songs, client?.Scores?.Keys);
+            hider.Scores.Want(songs != null ? client.Scores : null, client?.ScoresKey);
         }
+
+        try
+        {
+            if (hider.Tick() is { } wait) notifier.Show(wait, "#ffd66b");
+        }
+        catch (Exception e) { Plugin.L.LogWarning($"Hiding songs: {e}"); }
 
         if (rescanRunning && !Game.IsScanning)
         {
@@ -118,6 +134,8 @@ public class Bridge : MonoBehaviour
         rescanPending = false;
         rescanRunning = true;
         Plugin.L.LogInfo(Folders.Active ? "Rescanning: Archipelago songs" : "Rescanning: your own songs");
+        notifier.Show(Folders.Active ? "Loading your Archipelago songs..."
+                                     : "Loading your whole song library: a big one takes a while", "#ffd66b");
         WriteEvent(new Dictionary<string, object> { ["type"] = "rescan_started" });
     }
 
@@ -182,12 +200,33 @@ public class Bridge : MonoBehaviour
                 Slot = root.TryGetProperty("slot", out var s) ? s.GetString() : null,
                 Detail = root.TryGetProperty("detail", out var d) ? d.GetString() : null,
                 SongsDir = root.TryGetProperty("songs_dir", out var sd) ? sd.GetString() : null,
+                Songs = root.TryGetProperty("songs", out var v) && v.ValueKind == JsonValueKind.Array
+                    ? v.EnumerateArray().Select(x => Hider.Norm(x.GetString())).Where(x => x != null).Distinct().ToList()
+                    : null,
+                Scores = root.TryGetProperty("scores", out var sc) && sc.ValueKind == JsonValueKind.Object ? ReadScores(sc) : null,
+                ScoresKey = root.TryGetProperty("scores", out var sk) ? sk.GetRawText() : null,
             };
         }
         catch (Exception)
         {
             return null;
         }
+    }
+
+    static Dictionary<string, List<int[]>> ReadScores(JsonElement scores)
+    {
+        var result = new Dictionary<string, List<int[]>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var song in scores.EnumerateObject())
+        {
+            if (song.Value.ValueKind != JsonValueKind.Array) continue;
+            var path = Hider.Norm(song.Name);
+            if (path == null) continue;
+            result[path] = song.Value.EnumerateArray()
+                .Where(r => r.ValueKind == JsonValueKind.Array)
+                .Select(r => r.EnumerateArray().Select(x => x.TryGetInt32(out var n) ? n : 0).ToArray())
+                .ToList();
+        }
+        return result;
     }
 
     static void WriteStatus()
@@ -199,7 +238,9 @@ public class Bridge : MonoBehaviour
             ["pid"] = Environment.ProcessId,
             ["scanner_ready"] = Game.Scanner != null,
             ["scanning"] = Game.IsScanning,
-            ["ap_mode"] = Folders.Active,
+            ["ap_mode"] = Folders.Active || Instance?.hider.ApMode == true,
+            ["can_hide"] = Hider.Supported,  // hides locked songs itself: the client links every song of the seed
+            ["ap_scores"] = ApScores.Ready,  // shows the client's scores in AP mode and doesn't save the game's then
         };
 
         try
@@ -217,7 +258,7 @@ public class Bridge : MonoBehaviour
         try
         {
             Directory.CreateDirectory(Outbox);
-            data["ap_mode"] = Folders.Active;
+            data["ap_mode"] = Folders.Active || Instance?.hider.ApMode == true;
             var name = Path.Combine(Outbox, $"{DateTime.UtcNow.Ticks:D20}_{Guid.NewGuid():N}");
             File.WriteAllText(name + ".tmp", JsonSerializer.Serialize(data));
             File.Move(name + ".tmp", name + ".json");

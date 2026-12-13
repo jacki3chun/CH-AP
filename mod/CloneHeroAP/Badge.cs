@@ -14,6 +14,7 @@ internal class Badge
 {
     static readonly Color Connected = new(0.45f, 0.85f, 0.45f);
     static readonly Color NotConnected = new(0.55f, 0.55f, 0.55f);
+    static readonly Color Offline = new(1f, 0.84f, 0.42f);
 
     readonly BadgeCorner corner;
     GameObject root;
@@ -45,6 +46,12 @@ internal class Badge
             if (!string.IsNullOrEmpty(status.Detail))
                 text += $"  <color=#a0a0a0>{Safe(status.Detail)}</color>";
         }
+        else if (status != null && (!string.IsNullOrEmpty(status.SongsDir) || status.Songs != null))
+        {
+            // The server can't be reached but the slot's songs stay: the client confirms only the last song played
+            // meanwhile once it's back (the game only reports its last play)
+            text = "Archipelago  <color=#ffd66b>offline: reconnect soon, only your last song will count</color>";
+        }
         else
         {
             text = status == null ? "Archipelago  <color=#a0a0a0>client not running</color>"
@@ -54,7 +61,7 @@ internal class Badge
         if (text == shown) return;
         shown = text;
 
-        dot.color = connected ? Connected : NotConnected;
+        dot.color = connected ? Connected : status != null && (!string.IsNullOrEmpty(status.SongsDir) || status.Songs != null) ? Offline : NotConnected;
         label.text = text;
         var size = label.GetPreferredValues(text);
         panelRect.sizeDelta = new Vector2(size.x + 38, 30);
@@ -165,4 +172,7 @@ internal class ClientStatus
     public string Slot;
     public string Detail;
     public string SongsDir;  // the Archipelago Songs folder while you're playing a slot, else null
+    public List<string> Songs;  // AP mode (hiding, see Hider): paths of the songs to show; null: not AP mode
+    public Dictionary<string, List<int[]>> Scores;  // song path -> score rows (see ApScores), null: none sent
+    public string ScoresKey;  // the links in it that should show (null: all of them)
 }

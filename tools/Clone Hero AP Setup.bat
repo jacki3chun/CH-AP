@@ -21,8 +21,11 @@ $StateFile = Join-Path $StateDir 'setup.json'
 
 # Clone Hero builds the mod was tested on: SHA-256 of GameAssembly.dll -> version.
 $TestedBuilds = @{
-    'c528a4e00fd14392e9c436ccd2c5a7ed5ff51907295c4d8cf2434b5175a0122f' = 'v1.1.0.6161'
+    'e210d669446fdfde8cdda96419cbbde7e97e1fce18e462453fff01aca25af9fe' = 'v1.1.0.6169'
 }
+# The oldest Clone Hero the mod works with (it hides locked songs with code found in this build)
+$MinBuild = 6169
+$MinVersion = 'v1.1.0.6169'
 
 # What BepInEx puts next to Clone Hero.exe. Removed on uninstall only if this setup installed BepInEx.
 $BepInExItems = @('BepInEx', 'dotnet', 'winhttp.dll', 'winhttp.dll.disabled', 'doorstop_config.ini', '.doorstop_version')
@@ -138,7 +141,22 @@ function Get-GameVersion([string]$Game) {
     try { return [string](Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).version } catch { return 'unknown version' }
 }
 
+# The build number in version.json ("v1.1.0.6169-final" -> 6169), or $null when there is none
+function Get-GameBuild([string]$Game) {
+    if ((Get-GameVersion $Game) -match '^v?\d+\.\d+\.\d+\.(\d+)') { return [int]$Matches[1] }
+    return $null
+}
+
+# The mod needs Clone Hero v1.1.0.6169 or newer: older v1.1 builds have the same code under other names, and builds
+# before v1.1 (no GameAssembly.dll) can't load it at all
+function Test-ModCapable([string]$Game) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Game 'GameAssembly.dll'))) { return $false }
+    $build = Get-GameBuild $Game
+    return $null -eq $build -or $build -ge $MinBuild
+}
+
 function Test-TestedBuild([string]$Game) {
+    if (-not (Test-ModCapable $Game)) { return $false }
     $hash = (Get-FileHash -LiteralPath (Join-Path $Game 'GameAssembly.dll') -Algorithm SHA256).Hash.ToLower()
     return $TestedBuilds.ContainsKey($hash)
 }
@@ -398,6 +416,14 @@ function Update-Game {
         return
     }
 
+    if (-not (Test-ModCapable $game)) {
+        $gameLabel.Text = "Clone Hero $(Get-GameVersion $game) - too old for the mod: it needs Clone Hero $MinVersion or newer " +
+                          "(update it with the Clone Hero Launcher, then pick it here)"
+        $modLabel.Text = ''
+        $modInstall.Enabled = $false; $modUninstall.Enabled = $false; $modToggle.Enabled = $false
+        return
+    }
+
     $tested = Test-TestedBuild $game
     $gameLabel.Text = "Clone Hero $(Get-GameVersion $game)" + $(if ($tested) { ' - tested with the mod' } else { ' - NOT tested with the mod yet' })
 
@@ -457,6 +483,11 @@ $gameList.Add_SelectedIndexChanged({ Update-Game })
 
 $modInstall.Add_Click({
     $game = Get-SelectedGame
+    if (-not (Test-ModCapable $game)) {
+        [void][Windows.Forms.MessageBox]::Show("This Clone Hero ($(Get-GameVersion $game)) is too old for the mod: it needs " +
+            "Clone Hero $MinVersion or newer. Update it with the Clone Hero Launcher, then pick it here.", 'Clone Hero version', 'OK', 'Warning')
+        return
+    }
     if (-not (Test-TestedBuild $game)) {
         $answer = [Windows.Forms.MessageBox]::Show("This Clone Hero version ($(Get-GameVersion $game)) hasn't been tested with the mod. " +
             "It may not work, but it won't harm the game (Uninstall puts everything back). Install anyway?", 'Clone Hero version', 'YesNo', 'Question')

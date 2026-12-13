@@ -301,7 +301,8 @@ $OptionDefs = @(
     @{ Key = 'star_checks'; Default = @('3 Stars', '5 Stars'); Help = 'A check for reaching each of these star counts on a song: "1 Star", "2 Stars" ... "7 Stars".' }
     @{ Key = 'accuracy_check'; Default = 0; Help = 'A check for reaching this accuracy (percent of notes hit) on a song. 0: no accuracy check.' }
     @{ Key = 'full_combo_checks'; Default = $true; Help = 'A check for a full combo on each song.' }
-    @{ Key = 'full_combo_rewards'; Default = 'normal'; Help = 'normal: full combo checks hold anything. priority: always progression. excluded: never progression.' }
+    @{ Key = 'full_combo_rewards'; Default = 'excluded'; Help = 'excluded: full combo checks never hold progression (you never need one). normal: they hold anything. priority: always progression.' }
+    @{ Key = 'high_star_rewards'; Default = 'excluded'; Help = 'For the 6 Stars and 7 Stars checks. excluded: they never hold progression (you never need one). normal: they hold anything. priority: always progression.' }
     @{ Key = 'goal'; Default = 'setlist'; Help = 'setlist: find Setlist Pieces to unlock the goal song, then clear it. clears / stars / full_combos: reach that on goal_song_count songs.' }
     @{ Key = 'goal_song'; Default = ''; Help = '(setlist goal) The goal song, "Artist - Name" from your list. Empty: a random one.' }
     @{ Key = 'setlist_pieces'; Default = 10; Help = '(setlist goal) How many Setlist Pieces are in the item pool (1-100).' }

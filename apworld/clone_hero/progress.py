@@ -109,6 +109,68 @@ def score_row(s: Score) -> list[int]:
     return [s.instrument, s.difficulty, s.accuracy, int(s.full_combo), s.speed, s.stars, s.modifiers, s.score]
 
 
+# AP scores: the plays made in this Archipelago slot, kept in the server's data storage by the client, in the same
+# shape as a Baseline: {checksum: [play_count, [row, ...]]}, one row per instrument, difficulty and speed with the best
+# of each value over those plays. With a mod that shows them (Clone Hero v1.1.0.6169), they replace scoredata.bin:
+# the song list shows only them and checks come only from them (plays outside the slot never count).
+ApScores = dict[str, list]
+
+
+def record_play(entry: list | None, row: list[int]) -> list:
+    """entry ([play_count, rows] or None) with one more play: row's best values merged into the row for the same
+    instrument, difficulty and speed."""
+    plays, rows = (int(entry[0]), [list(r) for r in entry[1]]) if entry else (0, [])
+    row = [int(v) for v in row]
+
+    for r in rows:
+        if r[0] == row[0] and r[1] == row[1] and r[4] == row[4]:
+            r[2] = max(r[2], row[2])  # accuracy
+            r[3] = max(r[3], row[3])  # full combo
+            r[5] = max(r[5], row[5])  # stars
+            r[6] = r[6] if r[7] >= row[7] else row[6]  # modifiers of the best score
+            r[7] = max(r[7], row[7])  # score
+            break
+    else:
+        rows.append(row)
+
+    return [min(plays + 1, 65535), rows]
+
+
+def merge_entries(a: list | None, b: list | None) -> list | None:
+    """Two copies of a song's AP scores (the server's and the client's own) as one."""
+    if not a or not b:
+        return a or b
+
+    merged = [max(int(a[0]), int(b[0])), [list(r) for r in a[1]]]
+
+    for row in b[1]:
+        plays = merged[0]
+        merged = record_play(merged, row)
+        merged[0] = plays
+
+    return merged
+
+
+def ap_song_scores(store: ApScores) -> dict[str, SongScores]:
+    """The AP scores as scoredata.bin's are read (for song_result)."""
+    songs = {}
+
+    for checksum, entry in store.items():
+        try:
+            rows = tuple(Score(int(r[0]), int(r[1]), int(r[2]), bool(r[3]), int(r[4]), int(r[5]), int(r[6]), int(r[7]))
+                         for r in entry[1])
+            songs[checksum] = SongScores(checksum, int(entry[0]), rows)
+        except (TypeError, ValueError, IndexError):
+            continue
+
+    return songs
+
+
+def play_row(instrument: int, difficulty: int, accuracy: int, full_combo: bool, speed: int, stars: int,
+             score: int) -> list[int]:
+    return [instrument, difficulty, accuracy, int(full_combo), speed, stars, 0, score]
+
+
 def song_result(checksums: set[str], scores: dict[str, SongScores], baseline: Baseline | None, rules: Rules,
                 unlock_snapshot: Baseline | None = None) -> SongResult:
     """Best qualifying results across a song's chart checksums.

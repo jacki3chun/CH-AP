@@ -118,34 +118,54 @@ class CloneHeroWorld(World):
         locations = count * len(self.checks)
         song_items = count - len(self.starting_slots)
 
+        # Hard checks (full combos, 6 and 7 stars) can be kept from holding progression (excluded, the default:
+        # you never need a near-perfect play to progress) or made to hold it (priority).
+        hard = []
+
+        if self.options.full_combo_checks:
+            hard.append((ids.CHECK_FULL_COMBO, self.options.full_combo_rewards, "full combos", "full_combo_rewards"))
+
+        for stars in (7, 6):
+            if ids.CHECK_STARS[stars] in self.checks:
+                hard.append((ids.CHECK_STARS[stars], self.options.high_star_rewards, f"{stars} stars",
+                             "high_star_rewards"))
+
+        excluded = sum(1 for _, rewards, _, _ in hard if rewards == rewards.option_excluded)
+        easy_spots = count * (len(self.checks) - excluded)  # checks that may hold song unlocks and Setlist Pieces
+
         if self.setlist_goal:
-            room = locations - song_items
-            self.pieces_total = min(self.options.setlist_pieces.value, room)
+            asked = self.options.setlist_pieces.value
+            # Fewer Setlist Pieces rather than pieces on hard checks; hard checks only if not even one fits otherwise
+            self.pieces_total = min(asked, easy_spots - song_items)
+
+            if self.pieces_total < 1:
+                self.pieces_total = min(asked, locations - song_items)
 
             if self.pieces_total < 1:
                 raise OptionError(f"{self.player_name}: no room for Setlist Pieces. Add songs or checks per song, "
                                   f"or start with fewer songs.")
 
-            if self.pieces_total < self.options.setlist_pieces.value:
+            if self.pieces_total < asked:
                 logger.warning(f"{self.player_name}: only room for {self.pieces_total} Setlist Pieces "
-                               f"(asked for {self.options.setlist_pieces.value})")
+                               f"(asked for {asked}) on checks that don't need a near-perfect play")
 
             self.pieces_required = max(1, math.ceil(self.pieces_total * self.options.setlist_pieces_required.value / 100))
 
-        # Excluded full combo checks can't hold progression: make sure the other checks can hold all of it
-        self.fc_progress_type = LocationProgressType.DEFAULT
+        # The other checks must hold every song unlock and Setlist Piece: if they can't, as many hard checks as fit
+        # are excluded, full combos first, then 7 stars, then 6 stars
+        self.progress_types: dict[int, LocationProgressType] = {}
+        open_checks = len(self.checks)
 
-        if self.options.full_combo_checks:
-            rewards = self.options.full_combo_rewards
-
+        for check, rewards, what, option in hard:
             if rewards == rewards.option_priority:
-                self.fc_progress_type = LocationProgressType.PRIORITY
+                self.progress_types[check] = LocationProgressType.PRIORITY
             elif rewards == rewards.option_excluded:
-                if count * (len(self.checks) - 1) >= song_items + self.pieces_total:
-                    self.fc_progress_type = LocationProgressType.EXCLUDED
+                if count * (open_checks - 1) >= song_items + self.pieces_total:
+                    self.progress_types[check] = LocationProgressType.EXCLUDED
+                    open_checks -= 1
                 else:
-                    logger.warning(f"{self.player_name}: too few other checks to exclude full combos, "
-                                   f"using full_combo_rewards: normal")
+                    logger.warning(f"{self.player_name}: too few other checks to keep progression off {what}, "
+                                   f"using {option}: normal for them")
 
     def _unique_songs(self) -> list[str]:
         seen: set[str] = set()
@@ -174,8 +194,8 @@ class CloneHeroWorld(World):
                 location = CloneHeroLocation(self.player, name, ids.LOCATION_TABLE[name], library)
                 location.access_rule = lambda state, item=item: state.has(item, self.player)
 
-                if check == ids.CHECK_FULL_COMBO:
-                    location.progress_type = self.fc_progress_type
+                if check in self.progress_types:
+                    location.progress_type = self.progress_types[check]
 
                 library.locations.append(location)
 
@@ -191,12 +211,11 @@ class CloneHeroWorld(World):
         library.locations.append(goal)
 
     def create_item(self, name: str) -> CloneHeroItem:
-        if name == ids.FILLER or name == ids.HEALTH_BOOST:
+        # (Clear Tokens too: like filler they may sit on excluded checks, which tight song lists need)
+        if name in (ids.FILLER, ids.HEALTH_BOOST, ids.CLEAR_TOKEN):
             classification = ItemClassification.filler
         elif name in ids.TRAPS:
             classification = ItemClassification.trap
-        elif name == ids.CLEAR_TOKEN:
-            classification = ItemClassification.useful
         elif name == ids.SETLIST_PIECE:
             classification = ItemClassification.progression_skip_balancing
         else:
@@ -212,9 +231,17 @@ class CloneHeroWorld(World):
             self.multiworld.push_precollected(self.create_item(ids.song_item(slot)))
 
         pool = [self.create_item(ids.song_item(s)) for s in range(1, len(self.songs) + 1) if s not in self.starting_slots]
-        pool += [self.create_item(ids.SETLIST_PIECE) for _ in range(self.pieces_total)]
-
         locations = len(self.songs) * len(self.checks)
+
+        # The first unlock is never hard to get: a song unlock on a starting song's Clear check, so finishing your
+        # first song always opens another (otherwise a small solo game can hang on a 7-star or full combo check)
+        if pool:
+            first = pool.pop(self.random.randrange(len(pool)))
+            slot = self.random.choice(self.starting_slots)
+            self.get_location(ids.song_location(slot, ids.CHECK_CLEAR)).place_locked_item(first)
+            locations -= 1
+
+        pool += [self.create_item(ids.SETLIST_PIECE) for _ in range(self.pieces_total)]
         pool += [self.create_item(self._filler_or_extra()) for _ in range(locations - len(pool))]
         self.multiworld.itempool += pool
 

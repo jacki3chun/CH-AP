@@ -34,6 +34,7 @@ internal class Folders
     bool switchDue;
 
     internal bool Active => shown != null;
+    internal string Shown => shown;  // the Archipelago Songs folder while the game shows it, else null
     internal bool SwitchDue => switchDue;
 
     /// <summary>Plugin load, before the game reads its song cache: undo what an Archipelago session left.</summary>

@@ -151,15 +151,28 @@ class FullComboChecks(DefaultOnToggle):
 
 
 class FullComboRewards(Choice):
-    """normal: full combo checks hold anything.
-    priority: full combo checks always hold progression, so they're worth chasing.
-    excluded: full combo checks never hold progression, so you never need one to progress."""
+    """excluded: full combo checks never hold progression, so you never need one to progress.
+    normal: full combo checks hold anything (a song unlock could need a full combo).
+    priority: full combo checks always hold progression, so they're worth chasing."""
 
     display_name = "Full Combo Rewards"
     option_normal = 0
     option_priority = 1
     option_excluded = 2
-    default = 0
+    default = 2
+
+
+class HighStarRewards(Choice):
+    """For the 6 Stars and 7 Stars checks (near-perfect plays).
+    excluded: they never hold progression, so you never need one to progress.
+    normal: they hold anything (a song unlock could need 7 stars).
+    priority: they always hold progression."""
+
+    display_name = "High Star Rewards"
+    option_normal = 0
+    option_priority = 1
+    option_excluded = 2
+    default = 2
 
 
 # ---- Goal ----
@@ -307,6 +320,7 @@ class CloneHeroOptions(PerGameCommonOptions):
     accuracy_check: AccuracyCheck
     full_combo_checks: FullComboChecks
     full_combo_rewards: FullComboRewards
+    high_star_rewards: HighStarRewards
     goal: Goal
     goal_song: GoalSong
     setlist_pieces: SetlistPieces
@@ -325,7 +339,8 @@ class CloneHeroOptions(PerGameCommonOptions):
 option_groups = [
     OptionGroup("Songs", [SongList, SongCount, StartingSongs, Instrument, Difficulty, HarderDifficultiesCount,
                           MinimumSpeed, ExistingScores, SongVisibility]),
-    OptionGroup("Checks", [ClearMinimumAccuracy, StarChecks, AccuracyCheck, FullComboChecks, FullComboRewards]),
+    OptionGroup("Checks", [ClearMinimumAccuracy, StarChecks, AccuracyCheck, FullComboChecks, FullComboRewards,
+                                HighStarRewards]),
     OptionGroup("Goal", [Goal, GoalSong, SetlistPieces, SetlistPiecesRequired, GoalSongCount, GoalStars]),
     OptionGroup("Traps, Gifts and DeathLink", [TrapChance, TrapTypes, TrapDuration, GiftChance, GiftTypes,
                                                CloneHeroDeathLink, DeathLinkAmnesty]),

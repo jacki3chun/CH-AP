@@ -35,6 +35,18 @@ try {
     Check 'launcher install found, missing one skipped' ($installs.Count -eq 1 -and $installs[0].Path -eq $game -and $installs[0].Source -eq 'Clone Hero Launcher')
     Check 'game version read' ((Get-GameVersion $game) -eq 'v9.9.9-test')
     Check 'unknown build is not tested' (-not (Test-TestedBuild $game))
+    Check 'v1.1+ build can use the mod' (Test-ModCapable $game)
+    $old = Join-Path $root 'Games\Old Clone Hero'
+    New-Item -ItemType Directory -Force -Path $old | Out-Null
+    'exe' | Set-Content "$old\Clone Hero.exe"
+    Check 'old build (no GameAssembly.dll): no mod, no error' (-not (Test-ModCapable $old) -and -not (Test-TestedBuild $old))
+    $older = Join-Path $root 'Games\Older v1.1'
+    New-Item -ItemType Directory -Force -Path "$older\Clone Hero_Data" | Out-Null
+    'exe' | Set-Content "$older\Clone Hero.exe"; 'dll' | Set-Content "$older\GameAssembly.dll"
+    '{"version": "v1.1.0.6161-final"}' | Set-Content "$older\Clone Hero_Data\version.json"
+    Check 'v1.1 before 6169: no mod' (-not (Test-ModCapable $older))
+    '{"version": "v1.1.0.6170-final"}' | Set-Content "$older\Clone Hero_Data\version.json"
+    Check 'newer build: mod allowed, not tested' ((Test-ModCapable $older) -and -not (Test-TestedBuild $older))
     Check 'not running' (-not (Test-GameRunning $game))
     Check 'bundled mod version' ((Get-DllVersion (Get-Bundled 'CloneHeroAP.dll')) -match '^\d+\.\d+\.\d+$')
     Check 'bundled apworld version' ((Get-ApworldVersion (Get-Bundled 'clone_hero.apworld')) -match '^\d+\.\d+\.\d+$')

@@ -41,9 +41,11 @@ README = """Clone Hero Archipelago
 
 1. Double-click "Clone Hero AP Setup.bat".
    - Archipelago: click "Install apworld" (get Archipelago first from https://archipelago.gg).
-   - Clone Hero: pick your Clone Hero, then click "Install" under Mod. Optional, but with it songs show up in the
-     game by themselves when you unlock them, and you get notifications in the game.
+   - Clone Hero: pick your Clone Hero, then click "Install" under Mod. The mod is needed to play: it shows the game
+     only your unlocked songs and rescans by itself. It needs Clone Hero v1.1 or newer.
    Close Clone Hero before installing. The first start of Clone Hero after installing the mod takes a minute or two.
+   More than one Clone Hero on your PC? Pick the one you actually start (usually the Clone Hero Launcher's), not an
+   old standalone copy: the setup shows each one's version.
 
 2. Make your options file: double-click "Build Song List.bat". It finds the songs in Clone Hero's song folders
    (or in the "songs" folder here, or any folder you add), lets you tick the ones to play and set the options, and

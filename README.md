@@ -3,7 +3,7 @@
 An [Archipelago](https://archipelago.gg) world for [Clone Hero](https://clonehero.net). You pick your own songs;
 songs are items, and clearing them, earning stars, accuracy and full combos sends checks.
 
-- `apworld/clone_hero` – the world and the Clone Hero Client (reads Clone Hero's score file, shows only unlocked songs)
+- `apworld/clone_hero` – the world and the Clone Hero Client (checks results against the game's report, keeps the slot's scores on the server, shows only unlocked songs)
 - `mod/CloneHeroAP` – optional BepInEx mod: unlocked songs show up in the game by themselves, plus in-game notifications
 - `tools/Clone Hero AP Setup.bat` – installs/updates/removes the apworld and the mod (double-click, Windows)
 - `tools/Build Song List.bat` – pick your songs and options in a window, saves your player YAML
@@ -19,7 +19,7 @@ Player guide: [apworld/clone_hero/docs/setup_en.md](apworld/clone_hero/docs/setu
 
 Tests: `test/setup/*.ps1` (setup and song list tools), `python test/unit/test_playreport.py` (song result cross-check), `python test/unit/test_gui.py` (tracker panel).
 
-Status: release candidate; every instrument (guitar and drums confirmed in play), tested with Clone Hero v1.1.0.6161.
+Status: release candidate; every instrument (guitar and drums confirmed in play), made for Clone Hero v1.1.0.6169 (the setup won't install it on older versions).
 
 ## License
 

@@ -12,7 +12,7 @@ namespace CloneHeroAP;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ap.clonehero";
-    public const string Version = "1.0.1";
+    public const string Version = "1.0.2";
 
     internal static BepInEx.Logging.ManualLogSource L;
     internal static BadgeCorner BadgeCorner = BadgeCorner.BottomLeft;
@@ -29,6 +29,12 @@ public class Plugin : BasePlugin
 
         BadgeCorner = Config.Bind("Display", "Badge", BadgeCorner.BottomLeft,
             "Where the small Archipelago label shows on screen (Hidden to turn it off).").Value;
+
+        if (Hider.Supported)
+        {
+            try { ApScores.Patch(new HarmonyLib.Harmony(Guid)); }
+            catch (Exception e) { Log.LogError($"Couldn't hook the game's score saving: {e.Message}"); }
+        }
 
         AddComponent<Bridge>();
         Log.LogInfo($"Clone Hero Archipelago {Version} loaded. Mailbox: {Bridge.Dir}");
