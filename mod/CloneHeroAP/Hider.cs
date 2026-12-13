@@ -20,7 +20,8 @@ namespace CloneHeroAP;
 /// - SongSelect.Method_Public_Virtual_Void_3() (what the game calls after a scan) makes the list fill as many rows as
 ///   it now has songs; without it, a song shown after the list was first opened gets a blank row.
 /// Changes are made only while the song list is closed (an open list doesn't redraw its rows) and never during a song:
-/// on the results screen, in the menus, or right after a scan.
+/// on the results screen (the menus are made anew after it, so a song unlocked by the song just played is in the
+/// list when the player goes back), in the menus, or right after a scan.
 ///
 /// Only on Clone Hero v1.1.0.6169: these methods are found by their obfuscated names, and the same names belong to
 /// other code in other versions (in 6161, Method_Public_Static_Void_6 empties the song list). On any other version the
@@ -95,7 +96,11 @@ internal class Hider
     {
         if (!Supported) return null;
         if (InSong()) return null;  // nothing at all during a song (not even lookups): the results screen is fine
-        if (Game.Scanner == null) return null;  // not before the game's first scan or cache load has begun
+        // Not before the game's first scan or cache load has begun. The scanner is part of the menus, which the game
+        // makes again after each song: on the results screen there's none, and that's the best time to show a song
+        // just unlocked (the song list is made anew from the changed library when the player goes back to it).
+        if (Game.Scanner != null) seenScanner = true;
+        else if (!seenScanner || !OnResults()) return null;
 
         var master = Lib.field_Public_Static_List_1_SongEntry_0;
         if (master == null) return null;
@@ -243,6 +248,15 @@ internal class Hider
         }
         keys[e.Pointer] = key;
         return key;
+    }
+
+    static bool seenScanner;
+
+    /// <summary>The results screen: the song's over and the menus aren't there yet.</summary>
+    static bool OnResults()
+    {
+        var gm = GameManager.field_Private_Static_GameManager_0;
+        return gm != null && !gm.WasCollected && gm.gameObject.activeInHierarchy && gm.isSongOver;
     }
 
     static bool InSong()
