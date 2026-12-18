@@ -32,7 +32,14 @@ TRAPS = {
 }
 HEALTH_BOOST = "Health Boost"
 CLEAR_TOKEN = "Clear Token"
-GIFTS = {HEALTH_BOOST: "health_boost", CLEAR_TOKEN: ""}
+COMBO_SHIELD = "Combo Shield"
+SCORE_BONUS = "Score Bonus"
+# (new gifts go at the end: their IDs follow this order)
+GIFTS = {HEALTH_BOOST: "health_boost", CLEAR_TOKEN: "", COMBO_SHIELD: "combo_shield", SCORE_BONUS: "score_bonus"}
+SCORE_BONUS_PERCENT = 25  # Score Bonus: points in the next song count this much more
+
+# Song Hint: reveals where one of this slot's missing songs (then Setlist Pieces) is, as a server hint
+SONG_HINT = "Song Hint"
 
 
 def song_item(slot: int) -> str:
@@ -58,6 +65,7 @@ ALL_CHECKS = [CHECK_CLEAR, *CHECK_STARS.values(), CHECK_ACCURACY, CHECK_FULL_COM
 ITEM_TABLE: dict[str, int] = {song_item(s): BASE_ID + s for s in range(1, MAX_SONGS + 1)}
 ITEM_TABLE[SETLIST_PIECE] = BASE_ID + MAX_SONGS + 1
 ITEM_TABLE[FILLER] = BASE_ID + MAX_SONGS + 2
+ITEM_TABLE[SONG_HINT] = BASE_ID + MAX_SONGS + 3
 # Room for more of each without renumbering: traps from +10, gifts from +40
 ITEM_TABLE.update({name: BASE_ID + MAX_SONGS + 10 + i for i, name in enumerate(TRAPS)})
 ITEM_TABLE.update({name: BASE_ID + MAX_SONGS + 40 + i for i, name in enumerate(GIFTS)})

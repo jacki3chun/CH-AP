@@ -20,8 +20,11 @@ internal class Effects
     {
         ["hyperspeed"] = "Hyperspeed", ["mute"] = "Mute", ["health_drain"] = "Health Drain",
         ["mirror"] = "Mirror", ["fart_drums"] = "Fart Drums", ["silly_song"] = "Silly Song",
-        ["health_boost"] = "Health Boost",
+        ["health_boost"] = "Health Boost", ["combo_shield"] = "Combo Shield", ["score_bonus"] = "Score Bonus",
     };
+
+    const int ShieldMinCombo = 10;   // Combo Shield: shorter combos break as usual, so a shield isn't spent on a 2-note one
+    const float ScoreBonus = 0.25f;  // Score Bonus: every point of the song counts this much more (ids.SCORE_BONUS_PERCENT)
 
     class Effect
     {
@@ -40,11 +43,21 @@ internal class Effects
     Players players;
     readonly Dictionary<IntPtr, int> hits = new();
 
+    // Gifts that aren't timed. Combo Shields wait until a miss would break a combo; Score Bonuses cover one whole song
+    // each (used up when a song is finished, so a restart or quitting keeps it). Both are lost when the game closes.
+    int shields, bonusSongs;
+    bool bonusOn;  // this song gets the Score Bonus
+    int bonusPoints;
+    readonly Dictionary<IntPtr, (int combo, int mult)> combos = new();
+    readonly Dictionary<IntPtr, (int score, float part)> scores = new();
+
     public Effects(Notifier notifier) => this.notifier = notifier;
 
     public void Add(string kind, string name, float seconds)
     {
         if (!Names.ContainsKey(name)) { Plugin.L.LogWarning($"Unknown effect {name}"); return; }
+        if (name == "combo_shield") { shields++; Plugin.L.LogInfo($"Combo Shields: {shields}"); return; }
+        if (name == "score_bonus") { bonusSongs++; Plugin.L.LogInfo($"Score Bonuses: {bonusSongs}"); return; }
         var instant = name is "health_drain" or "health_boost";
         waiting.Add(new Effect { Name = name, Gift = kind == "gift", Instant = instant,
                                  Length = instant ? InstantShow : Mathf.Clamp(seconds, 5, 120) });
@@ -63,11 +76,11 @@ internal class Effects
 
         Plugin.L.LogInfo($"DeathLink from {source}: restarting the song");
         EndAll();
-        try
-        {
-            gm.Method_Public_Void_Boolean_PDM_0(true);  // what the pause menu's Restart runs first
-            SceneManager.LoadScene(SceneManager.GetActiveScene().name);
-        }
+        // What the pause menu's Restart runs first. In v1.1.0.6169 it's PDM_1: the GameManager method called by the
+        // pause menu's actions (in 6161 the same method was PDM_0, which 6169 gives to an internal one).
+        try { gm.Method_Public_Void_Boolean_PDM_1(true); }
+        catch (Exception e) { Plugin.L.LogWarning($"Couldn't end the song before restarting it: {e.Message}"); }
+        try { SceneManager.LoadScene(SceneManager.GetActiveScene().name); }
         catch (Exception e) { Plugin.L.LogWarning($"Couldn't restart the song: {e.Message}"); }
     }
 
@@ -75,6 +88,11 @@ internal class Effects
     public string Lines()
     {
         var lines = new List<string>();
+        if (bonusSongs > 0)
+            lines.Add(bonusOn ? $"<color=#7fd17f>Score Bonus +{(int)(ScoreBonus * 100)}%</color>  <color=#d0d0d0>this song{(bonusSongs > 1 ? $" (+{bonusSongs - 1} more)" : "")}</color>"
+                              : $"<color=#c0a080>Score Bonus +{(int)(ScoreBonus * 100)}%</color>  <color=#a0a0a0>next song{(bonusSongs > 1 ? $" (x{bonusSongs})" : "")}</color>");
+        if (shields > 0)
+            lines.Add($"<color=#7fd17f>Combo Shield{(shields > 1 ? $" x{shields}" : "")}</color>  <color=#a0a0a0>ready</color>");
         foreach (var e in active)
         {
             var color = e.Gift ? "#7fd17f" : "#ff8a7a";
@@ -98,6 +116,10 @@ internal class Effects
             failSent = false;
             players = null;
             hits.Clear();
+            combos.Clear();
+            scores.Clear();
+            bonusOn = false;
+            bonusPoints = 0;
         }
 
         if (gm == null)
@@ -116,6 +138,13 @@ internal class Effects
         }
 
         players ??= Players.Find(gm);
+
+        if (!bonusOn && bonusSongs > 0)
+        {
+            bonusOn = true;
+            Plugin.L.LogInfo("Score Bonus on for this song");
+            notifier.Show($"Score Bonus: +{(int)(ScoreBonus * 100)}% points this song", "#7fd17f");
+        }
 
         foreach (var e in waiting) active.Add(e);
         waiting.Clear();
@@ -181,6 +210,62 @@ internal class Effects
         if (mirror != null) players?.SetMirror(Mathf.Cos(Mathf.PI * Mathf.Clamp01(Mathf.Min(mirror.Elapsed, mirror.Left) / FlipSeconds)));
 
         if (active.Any(e => e.Name == "fart_drums")) FartOnHits();
+        if (shields > 0) ShieldCombos();
+        if (bonusOn) AddBonus();
+    }
+
+    // Engine fields (found with the lab field watch, the same in 6161 and 6169): field_Public_Int32_1 the combo,
+    // field_Protected_Int32_0 the multiplier (without star power), field_Public_Int32_4 the note score (hits, sustains,
+    // multiplier; the results screen adds the solo bonuses).
+
+    /// <summary>Combo Shield: when a combo of 10 or more breaks, put it (and its multiplier) back, once per shield. The miss still
+    /// counts, so the song can't become a full combo.</summary>
+    void ShieldCombos()
+    {
+        players?.ForEachEngine(engine =>
+        {
+            int combo = engine.field_Public_Int32_1, mult = engine.field_Protected_Int32_0;
+            if (shields > 0 && combos.TryGetValue(engine.Pointer, out var was) && was.combo >= ShieldMinCombo && combo < was.combo)
+            {
+                shields--;
+                combo = was.combo + combo;  // a hit in the same frame as the miss counts on top
+                mult = Math.Max(mult, was.mult);
+                engine.field_Public_Int32_1 = combo;
+                engine.field_Protected_Int32_0 = mult;
+                Plugin.L.LogInfo($"Combo Shield used: kept a {was.combo}-note combo ({shields} left)");
+                notifier.Show($"Combo Shield: your {was.combo}-note combo is safe", "#7fd17f");
+            }
+            combos[engine.Pointer] = (combo, mult);
+        });
+    }
+
+    /// <summary>Score Bonus: every point the song gives adds a quarter more.</summary>
+    void AddBonus()
+    {
+        players?.ForEachEngine(engine =>
+        {
+            var score = engine.field_Public_Int32_4;
+            var part = 0f;
+            if (scores.TryGetValue(engine.Pointer, out var was))
+            {
+                part = was.part;
+                if (score > was.score)
+                {
+                    part += (score - was.score) * ScoreBonus;
+                    var whole = (int)part;
+                    part -= whole;
+                    if (whole > 0)
+                    {
+                        score += whole;
+                        bonusPoints += whole;
+                        engine.field_Public_Int32_4 = score;
+                    }
+                }
+                else if (score < was.score)
+                    Plugin.L.LogWarning($"Score Bonus: the score went back from {was.score} to {score}");
+            }
+            scores[engine.Pointer] = (score, part);
+        });
     }
 
     void FartOnHits()
@@ -199,6 +284,12 @@ internal class Effects
     {
         if (failSent || !gm.isSongOver || players == null) return;
         failSent = true;  // once per song
+
+        if (bonusOn)
+        {
+            bonusSongs = Math.Max(0, bonusSongs - 1);
+            Plugin.L.LogInfo($"Score Bonus used: +{bonusPoints} points");
+        }
 
         // A fail ends the song early with an empty rock meter (No Fail never ends early)
         var failed = gm.songTime < gm.songLength - 2 && players.MinHealth() < 0.05f;

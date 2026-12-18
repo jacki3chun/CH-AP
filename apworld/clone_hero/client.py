@@ -42,6 +42,8 @@ BAD_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 ITEM_SLOT = {ids.BASE_ID + s: s for s in range(1, ids.MAX_SONGS + 1)}
 SETLIST_PIECE_ID = ids.ITEM_TABLE[ids.SETLIST_PIECE]
 CLEAR_TOKEN_ID = ids.ITEM_TABLE[ids.CLEAR_TOKEN]
+SONG_HINT_ID = ids.ITEM_TABLE[ids.SONG_HINT]
+APPLAUSE_ID = ids.ITEM_TABLE[ids.FILLER]
 TRAP_EFFECTS = {ids.ITEM_TABLE[name]: effect for name, effect in ids.TRAPS.items()}
 GIFT_EFFECTS = {ids.ITEM_TABLE[name]: effect for name, effect in ids.GIFTS.items() if effect}
 
@@ -175,6 +177,9 @@ class CloneHeroContext(CommonContext):
         self.mod_scores: dict[str, list] | None = None  # the AP scores last sent to the mod (link name -> rows)
         self.mod_visible: list[str] | None = None  # the song paths last sent to the mod to show
         self.warned_missing: list[str] = []
+        # Set to run the next poll now instead of after POLL_SECONDS: a song unlocked on the results screen must reach
+        # the game before the player goes back to the song list (an open list can't change)
+        self.poll_now = asyncio.Event()
 
         self.unlocked: set[int] = set()
         self.pieces = 0
@@ -188,6 +193,8 @@ class CloneHeroContext(CommonContext):
         self.pending_effects: list[dict] = []  # waiting for the mod (Clone Hero closed)
         self.tokens_used = 0
         self.tokens_loaded = False
+        self.hints_used: list[int] = []  # Song Hints used: indexes into slot_data["hints"] (-1: nothing left to hint)
+        self.hints_loaded = False
         self.fails = 0  # song fails since the last death sent (DeathLink amnesty)
         # Songs survived with No Fail off ("1".."N", "goal"): cleared whatever the accuracy (needs the mod)
         self.survived: set[str] = set()
@@ -266,6 +273,10 @@ class CloneHeroContext(CommonContext):
     def tokens_key(self) -> str:
         return f"clone_hero_tokens_used_{self.team}_{self.slot}"
 
+    @property
+    def hints_key(self) -> str:
+        return f"clone_hero_song_hints_{self.team}_{self.slot}"
+
     # ---- Connection ----
 
     async def server_auth(self, password_requested: bool = False) -> None:
@@ -306,6 +317,7 @@ class CloneHeroContext(CommonContext):
                                f"scores on any instrument will count.")
 
             self.tokens_loaded = False
+            self.hints_loaded = False
             self.survived = set()
             self.fails = 0
             # Fails from before connecting don't count; songs finished in AP mode while the server couldn't be
@@ -314,7 +326,7 @@ class CloneHeroContext(CommonContext):
             asyncio.create_task(self.update_death_link(bool(self.slot_data.get("death_link"))))
             asyncio.create_task(self.send_msgs([{"cmd": "Get",
                                                  "keys": [self.baseline_key, self.unlocks_key, self.tokens_key,
-                                                          self.survived_key, self.scores_key]}]))
+                                                          self.survived_key, self.scores_key, self.hints_key]}]))
             self.refresh_tracker(rebuild=True)
         elif cmd == "ReceivedItems":
             self._on_items()
@@ -340,6 +352,12 @@ class CloneHeroContext(CommonContext):
                 value = keys[self.tokens_key]
                 self.tokens_used = value if isinstance(value, int) else 0
                 self.tokens_loaded = True
+
+            if self.hints_key in keys:
+                value = keys[self.hints_key]
+                self.hints_used = [int(i) for i in value if isinstance(i, int)] if isinstance(value, list) else []
+                self.hints_loaded = True
+                self.use_song_hints()
 
     def _on_ap_store(self, value: Any) -> None:
         """The AP scores saved on the server, merged with plays recorded here that it doesn't have yet."""
@@ -405,7 +423,9 @@ class CloneHeroContext(CommonContext):
             logger.info("Saved your current scores: songs you've played before need a new best to send checks.")
 
     def _on_items(self) -> None:
+        self.poll_now.set()
         self._notify_received()
+        self.use_song_hints()
         unlocked = {ITEM_SLOT[i.item] for i in self.items_received if i.item in ITEM_SLOT}
         pieces = sum(1 for i in self.items_received if i.item == SETLIST_PIECE_ID)
 
@@ -751,7 +771,13 @@ class CloneHeroContext(CommonContext):
                 trap = item.item in TRAP_EFFECTS
                 color = "#ff7a6b" if trap else "#ffd24d"
 
-                if item.player == self.slot:
+                if item.item == APPLAUSE_ID:
+                    self.mod.sound("cheer")
+                    name = f"{name} (just for fun)"
+
+                if item.item == SONG_HINT_ID:
+                    pass  # the hint itself is announced by use_song_hints
+                elif item.player == self.slot:
                     self.mod.notify(f"Found {name}", color)
                 else:
                     self.mod.notify(f"Received {name} from {sender}", color)
@@ -767,6 +793,46 @@ class CloneHeroContext(CommonContext):
                 logger.debug(f"Couldn't make a notification: {e}")
 
         self.items_notified = len(self.items_received)
+
+    def use_song_hints(self) -> None:
+        """Each Song Hint received reveals, as a server hint everyone sees, where one of this slot's missing songs is
+        (then a missing Setlist Piece): the next spot of slot_data["hints"] whose item isn't found yet. Which ones were
+        used is kept on the server, so each hint is used once."""
+        if not self.slot or not self.slot_data or not self.hints_loaded:
+            return
+
+        spots = [s for s in self.slot_data.get("hints") or [] if isinstance(s, list) and len(s) >= 3]
+        received = sum(1 for i in self.items_received if i.item == SONG_HINT_ID)
+        found = {(i.player, i.location) for i in self.items_received}
+        used = list(self.hints_used)
+
+        while len(used) < received:
+            index = next((n for n, (player, location, _item) in enumerate(spots)
+                          if n not in used and (player, location) not in found), -1)
+            used.append(index)
+
+            if index < 0:
+                logger.info("Song Hint: every song and Setlist Piece of yours is found already.")
+                self.mod.notify("Song Hint: everything of yours is found already!", "#9bd8ff")
+                continue
+
+            player, location, item = spots[index]
+            what = self.item_names.lookup_in_slot(item, self.slot)
+
+            if item in ITEM_SLOT:
+                what = f"{what} ({self.song_title(ITEM_SLOT[item])})"
+
+            where = f"{self.player_names.get(player, str(player))}'s " \
+                    f"{self.location_names.lookup_in_slot(location, player)}"
+            logger.info(f"Song Hint: {what} is at {where}.")
+            self.mod.notify(f"Song Hint: {what} is at {where}", "#9bd8ff")
+            # A real hint: the server allows it for locations that hold this slot's own items
+            asyncio.create_task(self.send_msgs([{"cmd": "CreateHints", "player": player, "locations": [location]}]))
+
+        if used != self.hints_used:
+            self.hints_used = used
+            asyncio.create_task(self.send_msgs([{"cmd": "Set", "key": self.hints_key, "default": [], "want_reply": False,
+                                                 "operations": [{"operation": "replace", "value": used}]}]))
 
     def _notify_item(self, args: dict) -> None:
         """In-game popups for items this slot sent to other players (received items come from _notify_received)."""
@@ -1157,7 +1223,11 @@ async def game_loop(ctx: CloneHeroContext) -> None:
         except Exception as e:  # keep going after a bad read
             logger.exception(f"Error reading Clone Hero's files: {e}")
 
-        await asyncio.sleep(POLL_SECONDS)
+        try:
+            await asyncio.wait_for(ctx.poll_now.wait(), POLL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        ctx.poll_now.clear()
 
 
 def launch(*launch_args: str) -> None:

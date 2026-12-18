@@ -3,6 +3,7 @@ they're ours to ship under the project's license. Deterministic: the same files 
 
     fart1..4.wav    short farts for the Fart Drums trap (one per note hit)
     silly.wav       a loopable kazoo tune with boings, for the Silly Song trap
+    cheer.wav       a crowd's applause and cheers, for the Applause filler item
 """
 from __future__ import annotations
 
@@ -104,6 +105,43 @@ def silly(rng: random.Random) -> list[float]:
     return mix
 
 
+def cheer(rng: random.Random, seconds: float = 3.6) -> list[float]:
+    """A crowd clapping and cheering: many short claps (bursts of bright noise) that swell and fade, a low crowd
+    roar under them, and a few whoops (rising whistles)."""
+    n = int(seconds * RATE)
+    mix = [0.0] * n
+
+    def swell(t: float) -> float:  # 0..1 over the sound: quick rise, long fade
+        return min(1.0, t / 0.12) * (1 - t) ** 1.3
+
+    # Claps: each a few ms of noise, bright (high-passed below), placed more densely where the swell is high
+    clap = int(0.012 * RATE)
+    for _ in range(int(seconds * 260)):
+        start = rng.randrange(n - clap)
+        if rng.random() > swell(start / n):
+            continue
+        gain = rng.uniform(0.35, 1.0)
+        for i in range(clap):
+            mix[start + i] += rng.uniform(-1, 1) * gain * (1 - i / clap) ** 2
+
+    bright = [x - y for x, y in zip(mix, lowpass(mix, 700))]
+    roar = lowpass(lowpass([rng.uniform(-1, 1) for _ in range(n)], 900), 600)
+    out = [c + 1.6 * r * swell(i / n) for i, (c, r) in enumerate(zip(lowpass(bright, 5000), roar))]
+
+    # Whoops: rising then falling whistles at random moments
+    for _ in range(4):
+        start, length = rng.randrange(int(0.05 * n), int(0.5 * n)), rng.uniform(0.35, 0.6)
+        base, phase = rng.uniform(650, 900), 0.0
+        m = int(length * RATE)
+        for i in range(min(m, n - start)):
+            t = i / m
+            phase += base * (1 + 0.45 * math.sin(math.pi * t)) / RATE
+            env = math.sin(math.pi * t) ** 2
+            out[start + i] += 0.12 * env * math.sin(2 * math.pi * phase) * (1 + 0.3 * rng.uniform(-1, 1))
+
+    return out
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     rng = random.Random(0xC10E)
@@ -112,6 +150,7 @@ def main() -> None:
         write(f"fart{i}.wav", fart(rng, seconds, pitch))
 
     write("silly.wav", silly(rng), peak=0.7)
+    write("cheer.wav", cheer(rng), peak=0.75)
     print(f"Wrote sounds to {OUT}")
 
 

@@ -282,11 +282,23 @@ class GiftChance(Range):
 class GiftTypes(OptionSet):
     """The gifts that can show up.
     Health Boost: fills your rock meter (needs the mod).
-    Clear Token: in the client, /clear <song> sends the Clear check of an unlocked song without playing it."""
+    Clear Token: in the client, /clear <song> sends the Clear check of an unlocked song without playing it.
+    Combo Shield: your next missed note doesn't break your combo (needs the mod; kept until used).
+    Score Bonus: every point in your next song counts 25% more, so more stars are within reach (needs the mod)."""
 
     display_name = "Gift Types"
     valid_keys = list(GIFTS)
     default = set(GIFTS)
+
+
+class HintChance(Range):
+    """Percent of the filler items that are Song Hints. A Song Hint shows where one of your missing songs is (then
+    your missing Setlist Pieces), as a hint everyone sees, for free."""
+
+    display_name = "Hint Chance"
+    range_start = 0
+    range_end = 100
+    default = 15
 
 
 class DeathLinkAmnesty(Range):
@@ -332,6 +344,7 @@ class CloneHeroOptions(PerGameCommonOptions):
     trap_duration: TrapDuration
     gift_chance: GiftChance
     gift_types: GiftTypes
+    hint_chance: HintChance
     death_link: CloneHeroDeathLink
     death_link_amnesty: DeathLinkAmnesty
 
@@ -342,6 +355,6 @@ option_groups = [
     OptionGroup("Checks", [ClearMinimumAccuracy, StarChecks, AccuracyCheck, FullComboChecks, FullComboRewards,
                                 HighStarRewards]),
     OptionGroup("Goal", [Goal, GoalSong, SetlistPieces, SetlistPiecesRequired, GoalSongCount, GoalStars]),
-    OptionGroup("Traps, Gifts and DeathLink", [TrapChance, TrapTypes, TrapDuration, GiftChance, GiftTypes,
+    OptionGroup("Traps, Gifts and DeathLink", [TrapChance, TrapTypes, TrapDuration, GiftChance, GiftTypes, HintChance,
                                                CloneHeroDeathLink, DeathLinkAmnesty]),
 ]

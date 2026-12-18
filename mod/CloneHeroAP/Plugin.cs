@@ -12,7 +12,7 @@ namespace CloneHeroAP;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ap.clonehero";
-    public const string Version = "1.0.2";
+    public const string Version = "1.0.3";
 
     internal static BepInEx.Logging.ManualLogSource L;
     internal static BadgeCorner BadgeCorner = BadgeCorner.BottomLeft;

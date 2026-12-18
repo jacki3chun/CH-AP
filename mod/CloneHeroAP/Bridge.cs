@@ -7,7 +7,7 @@ namespace CloneHeroAP;
 /// The mailbox between the mod and the client, in %LOCALAPPDATA%/CloneHeroAP:
 /// - inbox/*.json: commands from the client, one per file, handled in name order and deleted.
 ///   {"type": "rescan"}, {"type": "notify", "text": "...", "color": "#rrggbb" (optional)},
-///   {"type": "trap" | "gift", "name": "hyperspeed", "seconds": 20, "source": "..."}, {"type": "death", "source": "..."}
+///   {"type": "trap" | "gift", "name": "hyperspeed", "seconds": 20, "source": "..."}, {"type": "death", "source": "..."}, {"type": "sound", "name": "cheer"}
 /// - outbox/*.json: events for the client, one per file (.tmp then renamed):
 ///   {"type": "song_end", "title": "Artist - Name", "failed": bool, "no_fail": bool, "accuracy": 0..100,
 ///    "notes_hit": n, "total_notes": n, "time": unix seconds},
@@ -174,6 +174,11 @@ public class Bridge : MonoBehaviour
                 break;
             case "death":
                 effects.Death(cmd.TryGetProperty("source", out var src) ? src.GetString() : "someone");
+                break;
+            case "sound":  // a sound played once, now (Applause: "cheer")
+                var sound = cmd.TryGetProperty("name", out var sn) ? sn.GetString() : null;
+                if (!string.IsNullOrEmpty(sound) && System.Text.RegularExpressions.Regex.IsMatch(sound, "^[a-z]+$"))
+                    Audio.Play(sound, sound);
                 break;
             case "notify":
                 var color = cmd.TryGetProperty("color", out var c) ? c.GetString() : null;

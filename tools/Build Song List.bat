@@ -313,7 +313,8 @@ $OptionDefs = @(
     @{ Key = 'trap_types'; Default = @('Hyperspeed Trap', 'Mute Trap', 'Health Drain Trap', 'Mirror Trap', 'Fart Drums Trap', 'Silly Song Trap'); Help = 'The traps that can show up: Hyperspeed, Mute, Health Drain, Mirror, Fart Drums and Silly Song (each name ends in " Trap").' }
     @{ Key = 'trap_duration'; Default = 20; Help = 'How long each trap lasts, in seconds (5-60).' }
     @{ Key = 'gift_chance'; Default = 15; Help = 'Percent of the filler items that are gifts (0-100).' }
-    @{ Key = 'gift_types'; Default = @('Health Boost', 'Clear Token'); Help = 'Health Boost fills your rock meter (needs the mod). Clear Token: /clear <song> in the client sends an unlocked song''s Clear check.' }
+    @{ Key = 'gift_types'; Default = @('Health Boost', 'Clear Token', 'Combo Shield', 'Score Bonus'); Help = 'Health Boost fills your rock meter. Clear Token: /clear <song> in the client sends an unlocked song''s Clear check. Combo Shield: your next missed note doesn''t break your combo. Score Bonus: every point in your next song counts 25% more. (All but Clear Token need the mod.)' }
+    @{ Key = 'hint_chance'; Default = 15; Help = 'Percent of the filler items that are Song Hints (0-100): each shows where one of your missing songs is (then your missing Setlist Pieces), as a hint everyone sees.' }
     @{ Key = 'death_link'; Default = $false; Help = 'DeathLink: failing a song kills everyone else with DeathLink, and their deaths restart your song. Needs the mod.' }
     @{ Key = 'death_link_amnesty'; Default = 0; Help = '(DeathLink) How many of your fails are forgiven before one sends a death (0-20).' }
 )

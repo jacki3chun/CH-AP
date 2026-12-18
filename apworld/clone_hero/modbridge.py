@@ -142,6 +142,10 @@ class ModBridge:
         """DeathLink: restart the song being played."""
         return self.send({"type": "death", "source": source, "cause": cause})
 
+    def sound(self, name: str) -> bool:
+        """A sound the mod plays once, now (mods before 1.0.3 ignore it)."""
+        return self.send({"type": "sound", "name": name})
+
     def rescan(self) -> bool:
         return self.send({"type": "rescan"})
 

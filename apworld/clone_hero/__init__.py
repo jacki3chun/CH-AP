@@ -61,6 +61,7 @@ class CloneHeroWorld(World):
         "Songs": {ids.song_item(s) for s in range(1, ids.MAX_SONGS + 1)},
         "Traps": set(ids.TRAPS),
         "Gifts": set(ids.GIFTS),
+        "Hints": {ids.SONG_HINT},
     }
 
     @property
@@ -211,8 +212,8 @@ class CloneHeroWorld(World):
         library.locations.append(goal)
 
     def create_item(self, name: str) -> CloneHeroItem:
-        # (Clear Tokens too: like filler they may sit on excluded checks, which tight song lists need)
-        if name in (ids.FILLER, ids.HEALTH_BOOST, ids.CLEAR_TOKEN):
+        # (filler, like Song Hints and gifts: they may sit on excluded checks, which tight song lists need)
+        if name in (ids.FILLER, ids.SONG_HINT) or name in ids.GIFTS:
             classification = ItemClassification.filler
         elif name in ids.TRAPS:
             classification = ItemClassification.trap
@@ -257,6 +258,9 @@ class CloneHeroWorld(World):
         if gifts and roll < self.options.trap_chance.value + self.options.gift_chance.value:
             return self.random.choice(gifts)
 
+        if roll < self.options.trap_chance.value + self.options.gift_chance.value + self.options.hint_chance.value:
+            return ids.SONG_HINT
+
         return ids.FILLER
 
     def set_rules(self) -> None:
@@ -275,7 +279,28 @@ class CloneHeroWorld(World):
             "goal_song": self.goal_song,
             "goal_count": self.goal_count,
             "setlist_pieces_required": self.pieces_required,
+            "hints": self._hint_spots(),
         }
+
+    def _hint_spots(self) -> list[list[int]]:
+        """[player, location ID, item ID] of where this slot's song unlocks are (in random order), then its Setlist
+        Pieces: what Song Hints reveal, first to last, skipping the ones already found (see the client)."""
+        songs, pieces = [], []
+
+        for location in self.multiworld.get_locations():
+            item = location.item
+
+            if item is None or item.player != self.player or location.address is None:
+                continue
+
+            if item.name == ids.SETLIST_PIECE:
+                pieces.append([location.player, location.address, item.code])
+            elif item.name in self.item_name_groups["Songs"]:
+                songs.append([location.player, location.address, item.code])
+
+        self.random.shuffle(songs)
+        self.random.shuffle(pieces)
+        return songs + pieces
 
     def write_spoiler(self, spoiler_handle: TextIO) -> None:
         spoiler_handle.write(f"\n\nClone Hero songs for {self.player_name}:\n")

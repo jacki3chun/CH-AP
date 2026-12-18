@@ -53,8 +53,14 @@ badge in the game lists what's active and what's waiting.
   fades out), Health Drain (your rock meter drops; it can't fail you by itself), Mirror (the highway flips left to
   right, your drums don't), Fart Drums (every note you hit makes a noise), Silly Song (a silly tune replaces the song).
   Volume changes always fade, and nothing ever plays louder than your own song volume.
-- **Gifts** (`gift_chance`, `gift_types`): Health Boost fills your rock meter. A Clear Token is spent in the client:
+- **Gifts** (`gift_chance`, `gift_types`): Health Boost fills your rock meter. A Combo Shield waits until a combo of
+  10 or more notes breaks, then puts it back (the miss still counts, so no full combo). A Score Bonus makes every point
+  of your next finished song count 25% more, so higher stars get easier. A Clear Token is spent in the client:
   `/clear <song>` sends an unlocked song's Clear check without playing it (`/clear` alone lists your tokens and songs).
+  Unused Combo Shields and Score Bonuses are lost when you close the game.
+- **Song Hints** (`hint_chance`): each one shows where one of your songs is in the multiworld (a free hint everyone
+  can see); once every song is found, it shows a Setlist Piece instead.
+- **Applause** is the plain filler item: the crowd cheers, nothing else.
 - **DeathLink** (`death_link`, `death_link_amnesty`): failing a song sends a death to everyone else with DeathLink
   (after the forgiven fails, if any), and when someone else dies, the song you're playing restarts.
 - **No Fail:** with No Fail off, finishing a song clears it. With No Fail on, the song always plays to the end, and
